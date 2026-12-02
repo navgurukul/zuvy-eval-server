@@ -22,6 +22,7 @@ import {
 } from '@nestjs/swagger';
 import { Request } from 'express';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
+import { StaffGuard } from 'src/auth/staff.guard';
 import { resolveOrgId } from 'src/auth/resolve-org-id';
 import { QuestionsService } from './questions.service';
 import { QuestionsCrudService } from './questions.crud.service';
@@ -48,7 +49,7 @@ export class QuestionsController {
   ) {}
 
   @Post('generate')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   @ApiOperation({ summary: 'Enqueue background question generation jobs' })
   @ApiBody({
     type: GenerateQuestionsDto,
@@ -69,7 +70,7 @@ export class QuestionsController {
   }
 
   @Post()
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   create(
     @Req() req: Request & { user?: { orgId?: number } },
     @Body() createQuestionDto: CreateQuestionDto,
@@ -81,7 +82,7 @@ export class QuestionsController {
   }
 
   @Get('replace')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   @ApiOperation({
     summary:
       'Get replacement questions filtered by topic and difficulty (used by Review → Replace)',
@@ -133,7 +134,7 @@ export class QuestionsController {
   @ApiQuery({ name: 'limit', required: false, type: Number, example: 20 })
   @ApiQuery({ name: 'difficulty', required: false, type: String })
   @ApiQuery({ name: 'topicName', required: false, type: String })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   findAll(
     @Req() req: Request & { user?: { orgId?: number | string } },
     @Query('page') page?: string,
@@ -151,7 +152,7 @@ export class QuestionsController {
   }
 
   @Get(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   findOne(
     @Req() req: Request & { user?: { orgId?: number | string } },
     @Param('id') id: string,
@@ -160,7 +161,7 @@ export class QuestionsController {
   }
 
   @Patch(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   @ApiOperation({
     summary: 'Update a question, its MCQ options, or the correct option',
   })
@@ -204,7 +205,7 @@ export class QuestionsController {
   }
 
   @Put(':oldQuestionId/replace')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   @ApiOperation({ summary: 'Replace a question in a question set' })
   @ApiParam({
     name: 'oldQuestionId',
@@ -244,7 +245,7 @@ export class QuestionsController {
   }
 
   @Delete(':id')
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, StaffGuard)
   remove(
     @Req() req: Request & { user?: { orgId?: number | string } },
     @Param('id') id: string,

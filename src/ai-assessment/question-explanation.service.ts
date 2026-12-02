@@ -68,6 +68,7 @@ export class QuestionExplanationService {
     const [assignment] = await this.db
       .select({
         questionSetId: studentAssessment.questionSetId,
+        status: studentAssessment.status,
       })
       .from(studentAssessment)
       .where(
@@ -87,6 +88,14 @@ export class QuestionExplanationService {
     if (!assignment.questionSetId) {
       throw new BadRequestException(
         'No question set has been assigned for this assessment yet',
+      );
+    }
+
+    // An explanation says why the correct option is correct, so asking for
+    // one mid-test was a way to get the answer. Only after submitting.
+    if (assignment.status !== 1) {
+      throw new ForbiddenException(
+        'Explanations are available after you submit this assessment.',
       );
     }
 

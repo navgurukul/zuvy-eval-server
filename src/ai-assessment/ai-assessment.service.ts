@@ -33,6 +33,7 @@ import { parseLlmEvaluation } from 'src/llm/llm_response_parsers/evaluationParse
 import { QuestionEvaluationService } from 'src/questions-by-llm/question-evaluation.service';
 import { eq, and, or, asc, desc, inArray, sum, sql } from 'drizzle-orm';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
+import { orderForStudent } from './student-question-order.util';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
 import { parseLlmMcq } from 'src/llm/llm_response_parsers/mcqParser';
 import { QuestionsByLlmService } from 'src/questions-by-llm/questions-by-llm.service';
@@ -306,7 +307,12 @@ export class AiAssessmentService {
       ordered.sort((a, b) => a.questionId - b.questionId);
     }
 
-    const questionDetails = ordered.map((r) => {
+    // The order the student saw the questions in (see getStudentQuestions).
+    const inStudentOrder = assignment.questionSetId
+      ? orderForStudent(ordered, assessmentId, studentId)
+      : ordered;
+
+    const questionDetails = inStudentOrder.map((r) => {
       const correctOption = correctMap.get(r.questionId) ?? null;
       const selectedOption = r.selectedOption ?? null;
       const isCorrect =
@@ -749,11 +755,16 @@ export class AiAssessmentService {
       .where(eq(aiAssessmentQuestions.questionSetId, row.questionSetId))
       .orderBy(asc(aiAssessmentQuestions.position));
 
+    // Same questions as everyone at this level, in this student's own order.
+    // `position` is renumbered to match, so a client that numbers or sorts
+    // questions by it shows them as listed here.
     return {
       aiAssessmentId,
       questionSetId: row.questionSetId,
       studentStatus: row.studentStatus,
-      questions,
+      questions: orderForStudent(questions, aiAssessmentId, userId).map(
+        (q, index) => ({ ...q, position: index + 1 }),
+      ),
     };
   }
 

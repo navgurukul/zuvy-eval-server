@@ -35,7 +35,6 @@ import { parseLlmEvaluation } from 'src/llm/llm_response_parsers/evaluationParse
 import { QuestionEvaluationService } from 'src/questions-by-llm/question-evaluation.service';
 import { eq, and, or, asc, desc, inArray, sum, sql } from 'drizzle-orm';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
-import { scoreSubmission, submissionsClosed } from './submit-score.util';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
 import { parseLlmMcq } from 'src/llm/llm_response_parsers/mcqParser';
 import { QuestionsByLlmService } from 'src/questions-by-llm/questions-by-llm.service';
@@ -43,6 +42,7 @@ import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { LLMUsageService } from 'src/llm/llmUsage.service';
 import { StorageService } from 'src/storage/storage.service';
+import { scoreSubmission, submissionsClosed } from './submit-score.util';
 // import { encode } from '@toon-format/toon';
 
 @Injectable()

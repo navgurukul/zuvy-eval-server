@@ -85,6 +85,10 @@ export class AiAssessmentMappingService {
     return this.db.transaction(async (tx) => {
       const totalQuestions = assessment.totalNumberOfQuestions;
 
+      await this.helpers.lockBootcampForMapping(
+        tx,
+        assessment.bootcampId ?? null,
+      );
       await this.helpers.clearExistingSets(tx, aiAssessmentId);
       const isBaseline = await this.helpers.checkIsBaseline(tx, assessment);
 
@@ -100,6 +104,11 @@ export class AiAssessmentMappingService {
           topicNames,
           neededTotal,
           ctx.orgId,
+          {
+            tx,
+            aiAssessmentId,
+            bootcampId: assessment.bootcampId ?? null,
+          },
         ),
       );
 
@@ -126,24 +135,63 @@ export class AiAssessmentMappingService {
         .set({ status: 'draft', publishedAt: null, updatedAt: now } as any)
         .where(eq(aiAssessment.id, aiAssessmentId));
 
-      if (isBaseline) {
-        return this.helpers.createBaselineSet(
-          tx,
-          aiAssessmentId,
-          scopedIds,
-          totalQuestions,
-        );
-      }
+      const result = isBaseline
+        ? await this.helpers.createBaselineSet(
+            tx,
+            aiAssessmentId,
+            scopedIds,
+            totalQuestions,
+          )
+        : await this.helpers.createLeveledSets(
+            tx,
+            aiAssessmentId,
+            scopedIds,
+            totalQuestions,
+            commonPerSet,
+            uniquePerSet,
+          );
 
-      return this.helpers.createLeveledSets(
+      const reuse = await this.helpers.summarizeQuestionReuse(
         tx,
         aiAssessmentId,
-        scopedIds,
-        totalQuestions,
-        commonPerSet,
-        uniquePerSet,
+        assessment.bootcampId ?? null,
       );
+      return {
+        ...result,
+        questionReuse: {
+          ...reuse,
+          sharedBetweenLevels:
+            (result as { sharedBetweenLevels?: number }).sharedBetweenLevels ??
+            0,
+        },
+        ...this.reuseWarning(aiAssessmentId, reuse),
+      };
     });
+  }
+
+  /**
+   * Mapping prefers questions no other assessment uses, but when a topic has
+   * too few, it reuses rather than leave the assessment short. Students of
+   * this bootcamp may then meet a question they answered in an earlier
+   * assessment - so the instructor is told, and the cure is more questions.
+   */
+  private reuseWarning(
+    aiAssessmentId: number,
+    reuse: { distinctQuestions: number; alreadyInThisBootcamp: number },
+  ): { reuseWarning?: string } {
+    if (reuse.alreadyInThisBootcamp === 0) return {};
+    this.logger.warn(
+      `[map-questions] assessment=${aiAssessmentId}: ${reuse.alreadyInThisBootcamp} of ` +
+        `${reuse.distinctQuestions} mapped questions are also in another assessment ` +
+        `of this bootcamp; the bank has too few fresh questions for these topics`,
+    );
+    return {
+      reuseWarning:
+        `${reuse.alreadyInThisBootcamp} of the ${reuse.distinctQuestions} questions ` +
+        `mapped are also in another assessment of this bootcamp, so some students ` +
+        `may see a question again. Generate more questions for these topics, then ` +
+        `run map-questions again to replace them.`,
+    };
   }
 
   /**

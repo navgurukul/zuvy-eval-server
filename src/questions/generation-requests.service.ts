@@ -1,4 +1,6 @@
+import { InjectQueue } from '@nestjs/bullmq';
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Queue } from 'bullmq';
 import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
@@ -53,6 +55,7 @@ export class GenerationRequestsService {
     private readonly access: AdaptiveAccessService,
     private readonly pool: PoolService,
     private readonly gateway: NotificationzGateway,
+    @InjectQueue('llm-generation') private readonly queue: Queue,
   ) {}
 
   // ─── Written by generation ───────────────────────────────────────────
@@ -318,6 +321,15 @@ export class GenerationRequestsService {
     row: GenerationRequestRow,
   ): Promise<GenerationRequestRow> {
     if (!isStale(row, new Date())) return row;
+    // Jobs run one at a time, for everyone. A request queued behind a long
+    // one makes no progress through no fault of its own; closed as failed,
+    // its Retry would queue every job a second time.
+    const counts = await this.queue.getJobCounts(
+      'waiting',
+      'active',
+      'delayed',
+    );
+    if (Object.values(counts).some((count) => count > 0)) return row;
     this.logger.warn(
       `Generation request ${row.id} made no progress since ${row.updatedAt} ` +
         `(${row.finishedJobs} of ${row.totalJobs} jobs in); closing it.`,

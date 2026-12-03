@@ -23,41 +23,32 @@ export const LlmMcqSchema = z.object({
 
 export type LlmMcq = z.infer<typeof LlmMcqSchema>;
 
-export function stripFencesAndNoise(raw: string) {
-  if (!raw) return raw;
-  raw = raw.replace(/```json\n?([\s\S]*?)```/g, '$1');
-  raw = raw.replace(/```\n?([\s\S]*?)```/g, '$1');
-  raw = raw.replace(/```json\s*([\s\S]*?)\s*```/g, '$1');
-  raw = raw.replace(/^[\s\S]*?(?=\{|\[)/, (m) =>
-    m.includes('{') || m.includes('[') ? m : '',
-  );
-  return raw.trim();
-}
-
-function extractFirstJson(raw: string) {
-  const startObj = raw.indexOf('{');
-  const startArr = raw.indexOf('[');
-  let start = -1;
-  let openChar = '';
-  if (startArr !== -1 && (startArr < startObj || startObj === -1)) {
-    start = startArr;
-    openChar = '[';
-  } else if (startObj !== -1) {
-    start = startObj;
-    openChar = '{';
-  } else {
-    return null;
-  }
+/**
+ * The first JSON object or array in a reply, wherever it sits.
+ *
+ * Braces and brackets inside a string are text, not structure. Counting
+ * them all broke on an option that was just "}", and stripping code fences
+ * first took them out of the question text as well, so nothing is stripped:
+ * a fence around the reply simply falls outside what is taken.
+ */
+export function extractFirstJson(raw: string): string | null {
+  const start = raw.search(/[{[]/);
+  if (start === -1) return null;
+  const open = raw[start];
+  const close = open === '{' ? '}' : ']';
 
   let depth = 0;
-  const pair = openChar === '{' ? ['{', '}'] : ['[', ']'];
+  let inString = false;
+  let escaped = false;
   for (let i = start; i < raw.length; i++) {
     const ch = raw[i];
-    if (ch === pair[0]) depth++;
-    else if (ch === pair[1]) depth--;
-    if (depth === 0) {
-      return raw.slice(start, i + 1);
-    }
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') inString = true;
+    else if (ch === open) depth++;
+    else if (ch === close && --depth === 0) return raw.slice(start, i + 1);
   }
   return null;
 }
@@ -84,8 +75,7 @@ export class GenerationRefusedError extends Error {
 }
 
 export function parseLlmMcq(raw: string): LlmMcq {
-  const cleaned = stripFencesAndNoise(raw);
-  const jsonChunk = extractFirstJson(cleaned);
+  const jsonChunk = extractFirstJson(raw);
   if (!jsonChunk) {
     throw new Error('No JSON object/array found in LLM response.');
   }

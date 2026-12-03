@@ -456,9 +456,13 @@ export function servicesOn(db: NodePgDatabase) {
   // No websocket, queue, search index or model: what would have gone to
   // each is kept here to look at.
   const queued: Array<Record<string, unknown>> = [];
-  const requests = new GenerationRequestsService(db, access, pool, {
-    server: undefined,
-  } as never);
+  const requests = new GenerationRequestsService(
+    db,
+    access,
+    pool,
+    { server: undefined } as never,
+    { getJobCounts: () => Promise.resolve({}) } as never,
+  );
   const questions = new QuestionsService(
     {
       add: async (_name: string, data: Record<string, unknown>) => {

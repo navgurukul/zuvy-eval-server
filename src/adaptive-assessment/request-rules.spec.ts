@@ -172,7 +172,11 @@ describe('times in a response', () => {
 });
 
 describe('reading an assessment to edit it', () => {
-  const row = { assessment: { id: 15, title: 'wug' }, orgId: 4 };
+  const assessment = { id: 15, title: 'wug', bootcampId: 1040 };
+  // The plain read joins the bootcamp for its org; the locked read reads
+  // the assessment alone, then its bootcamp.
+  const row = { assessment, orgId: 4 };
+  const locked = () => [[assessment], [{ orgId: 4 }]];
   const service = (answers: unknown[][]) => {
     const { db, log } = fakeDb(answers);
     return {
@@ -183,20 +187,37 @@ describe('reading an assessment to edit it', () => {
   };
 
   it('locks the row until the edit ends', async () => {
-    const { access, db, log } = service([[row]]);
+    const { access, db, log } = service(locked());
 
-    const assessment = await access.assessmentForEdit(db as never, 15, {
+    const found = await access.assessmentForEdit(db as never, 15, {
       userId: 7,
       orgId: 4,
     });
 
-    expect(assessment).toEqual(row.assessment);
+    expect(found).toEqual(assessment);
     expect(log.rowLocks).toBe(1);
     expect(valuesIn(log.conditions[0])).toContain(15);
+    // Its org is read from its bootcamp, on its own.
+    expect(valuesIn(log.conditions[1])).toEqual([1040]);
+  });
+
+  it('is written as a lock Postgres accepts', async () => {
+    // The stand-in refuses the two forms Postgres refuses: a lock that
+    // names a table, and one reaching across an outer join.
+    const { db } = fakeDb([[], []]);
+    const read = () => (db.select as () => any)().from({});
+
+    expect(() => read().for('update', { of: {} })).toThrow(
+      /unqualified relation names/,
+    );
+    expect(() => read().leftJoin({}, {}).for('update')).toThrow(
+      /nullable side of an outer join/,
+    );
+    expect(() => read().where({}).limit(1).for('update')).not.toThrow();
   });
 
   it("still refuses another org's assessment, and one that is gone", async () => {
-    const other = service([[row]]);
+    const other = service(locked());
     const gone = service([[]]);
     const code = (promise: Promise<unknown>) =>
       promise.then(

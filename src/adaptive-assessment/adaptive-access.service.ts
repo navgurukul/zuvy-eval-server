@@ -124,10 +124,25 @@ export class AdaptiveAccessService {
     id: number,
     caller: Caller,
   ): Promise<AssessmentRow> {
-    return this.owned(
-      await this.withOrg(tx, id).for('update', { of: aiAssessment }),
-      caller,
-    );
+    // Two reads rather than one with a join. The row is locked by a read of
+    // its table alone, because the lock clause of a joined read is one
+    // Postgres is particular about: it refuses "FOR UPDATE OF" a name that
+    // carries its schema, which is how every table here is written, and it
+    // refuses a plain "FOR UPDATE" over an outer join.
+    const [assessment] = await tx
+      .select()
+      .from(aiAssessment)
+      .where(and(eq(aiAssessment.id, id), isNull(aiAssessment.deletedAt)))
+      .limit(1)
+      .for('update');
+    if (!assessment) return this.owned([], caller);
+
+    const [bootcamp] = await tx
+      .select({ orgId: zuvyBootcampsRO.organizationId })
+      .from(zuvyBootcampsRO)
+      .where(eq(zuvyBootcampsRO.id, assessment.bootcampId))
+      .limit(1);
+    return this.owned([{ assessment, orgId: bootcamp?.orgId ?? null }], caller);
   }
 
   private withOrg(db: Reader, id: number) {

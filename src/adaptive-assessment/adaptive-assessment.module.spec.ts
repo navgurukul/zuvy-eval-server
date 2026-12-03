@@ -71,6 +71,7 @@ describe('the adaptive assessment module', () => {
         'PATCH /adaptive-assessment/assessments/:id/settings',
         'POST /adaptive-assessment/assessments/:id/publish',
         'PATCH /adaptive-assessment/assessments/:id/schedule',
+        'POST /adaptive-assessment/assessments/:id/end',
         'DELETE /adaptive-assessment/assessments/:id',
         'GET /adaptive-assessment/assessments/:id/submissions',
         'GET /adaptive-assessment/assessments/:id/submissions/:studentId',

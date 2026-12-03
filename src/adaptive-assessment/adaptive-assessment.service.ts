@@ -502,6 +502,30 @@ export class AdaptiveAssessmentService {
     return this.detail(updated, caller);
   }
 
+  /**
+   * "End now": the way out of a live assessment. One published with no end
+   * time could otherwise never be ended, edited or deleted.
+   */
+  async endNow(id: number, caller: Caller) {
+    const ended = await this.db.transaction(async (tx) => {
+      const assessment = await this.access.assessmentForEdit(tx, id, caller);
+      if (displayStatusOf(assessment) !== 'published') {
+        throw fail(409, 'NOT_LIVE', 'Only a live assessment can be ended.');
+      }
+      const now = new Date().toISOString();
+      const [row] = await tx
+        .update(aiAssessment)
+        .set({ endDatetime: now, updatedAt: now })
+        .where(eq(aiAssessment.id, assessment.id))
+        .returning();
+      return row;
+    });
+    // After the lock is released: scoring an attempt writes rows that point
+    // at the assessment, and would wait on that lock for ever.
+    await this.attempts.closeStarted(ended);
+    return this.detail(ended, caller);
+  }
+
   // ─── The module's assessments ────────────────────────────────────────
 
   /**

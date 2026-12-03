@@ -133,6 +133,8 @@ function build(
     row?: GenerationRequestRow;
     check?: typeof STILL_SHORT | typeof COVERED;
     assessmentGone?: boolean;
+    /** Generation jobs still in the queue, anyone's. */
+    queued?: number;
   } = {},
 ) {
   const { db, log, state } = fakeDb(answers);
@@ -152,6 +154,10 @@ function build(
     access as never,
     pool as never,
     { server: { to } } as never,
+    {
+      getJobCounts: () =>
+        Promise.resolve({ waiting: opts.queued ?? 0, active: 0, delayed: 0 }),
+    } as never,
   );
   const writes = () => written(log.updates, questionGenerationRequests);
   return { service, log, access, pool, emit, to, writes };
@@ -314,6 +320,7 @@ describe('when a job ends', () => {
       {} as never,
       {} as never,
       { server: undefined } as never,
+      {} as never,
     );
 
     await expect(service.jobFinished(999)).resolves.toBeUndefined();
@@ -467,6 +474,21 @@ describe('the badge', () => {
       status: 'completed_with_gaps',
       canDismiss: true,
     });
+  });
+
+  it('leaves a quiet request open while jobs are still waiting in the queue', async () => {
+    // Queued behind someone else's long request, it has not had its turn.
+    // Closed as failed, its Retry would queue every job a second time.
+    const waiting = request({
+      updatedAt: new Date(Date.now() - STALE_AFTER_MS - 1000).toISOString(),
+    });
+    const { service, writes } = build([[waiting]], {
+      row: waiting,
+      queued: 50,
+    });
+
+    expect((await service.current(CALLER))!.status).toBe('generating');
+    expect(writes()).toHaveLength(0);
   });
 
   it('leaves a request that is still making progress alone', async () => {

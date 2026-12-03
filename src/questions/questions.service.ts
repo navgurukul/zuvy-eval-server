@@ -406,7 +406,9 @@ export class QuestionsService {
           generationRequestId: record.id,
         };
         const job = await this.queue.add(JOB_NAME, jobPayload, {
-          jobId: `gen-${Date.now()}-${i}-${jobs[i].topic}-${jobs[i].count}`,
+          // No topic name in it: the queue refuses an id with a colon, so
+          // a topic such as "Module 3: Arrays" could never be generated.
+          jobId: `gen-${record.id}-${i}`,
           ...JOB_OPTS,
         });
         jobIds.push(job.id ?? String(i));

@@ -142,6 +142,32 @@ describe('starting a generation', () => {
     expect(jobs().every((job) => job.generationRequestId === 204)).toBe(true);
   });
 
+  it('gives each job an id the queue accepts, whatever the topic is called', async () => {
+    // The id used to carry the topic name, and the queue refuses an id
+    // with a colon in it: every request for such a topic failed.
+    const { service, queue } = build();
+
+    await service.enqueueGeneration(
+      {
+        numberOfQuestions: 10,
+        topicConfigurations: [
+          {
+            topicName: 'Module 3: Arrays',
+            topicDescription: 'lorp',
+            totalQuestions: 10,
+          },
+        ],
+      } as GenerateQuestionsDto,
+      4,
+      '7',
+    );
+
+    const ids = (queue.add.mock.calls as unknown[][]).map(
+      (call) => (call[2] as { jobId: string }).jobId,
+    );
+    expect(ids).toEqual(['gen-204-0']);
+  });
+
   it('returns the request id beside what it always returned', async () => {
     const { service } = build();
 

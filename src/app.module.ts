@@ -16,6 +16,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { NotificationzModule } from './notificationz/notificationz.module';
 import { TopicModule } from './topic/topic.module';
+import { AdaptiveAssessmentModule } from './adaptive-assessment/adaptive-assessment.module';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { TopicModule } from './topic/topic.module';
     VectorModule,
     NotificationzModule,
     TopicModule,
+    AdaptiveAssessmentModule,
   ],
   controllers: [AppController],
   providers: [AppService],

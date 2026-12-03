@@ -27,10 +27,27 @@ import {
   shortageAsGenerationCounts,
 } from './pool-plan.util';
 
-/** First key of the advisory lock taken while a module's pool is built. */
-const POOL_LOCK_NAMESPACE = 7302;
+/** First key of the advisory lock taken for a module; the module is the second. */
+const MODULE_LOCK_NAMESPACE = 7302;
 
-type Tx = Parameters<Parameters<NodePgDatabase['transaction']>[0]>[0];
+export type Tx = Parameters<Parameters<NodePgDatabase['transaction']>[0]>[0];
+
+/**
+ * Makes work on one module's assessments take turns, for the length of the
+ * transaction.
+ *
+ * Two things decide by looking at the module's other assessments: whether a
+ * new one is the Baseline, and which questions a build should prefer. Two of
+ * either running at once would each miss what the other was about to save.
+ * The lock is released when the transaction ends, however it ends, and work
+ * on different modules does not wait.
+ */
+export async function lockModule(tx: Tx, moduleId: number | null) {
+  if (moduleId === null) return;
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(${MODULE_LOCK_NAMESPACE}::int4, ${moduleId}::int4)`,
+  );
+}
 
 const isDifficulty = (value: string): value is Difficulty =>
   (DIFFICULTIES as readonly string[]).includes(value);
@@ -241,11 +258,7 @@ export class PoolService {
     }
 
     return this.db.transaction(async (tx) => {
-      if (assessment.moduleId !== null) {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(${POOL_LOCK_NAMESPACE}::int4, ${assessment.moduleId}::int4)`,
-        );
-      }
+      await lockModule(tx, assessment.moduleId);
 
       const { placed, shortages } = assignQuestions(
         plan.cells,

@@ -294,11 +294,16 @@ export class AdaptiveAssessmentService {
     const distribution = await this.namedDistribution(dto.distribution, caller);
     const levelSignal = dto.levelSignal?.length ? dto.levelSignal : null;
 
-    const updated = await this.editing(id, caller, async (tx, assessment) => {
-      if (!assessment.isBaseline || levelSignal) {
-        await this.assertLevelSignal(assessment, levelSignal ?? []);
-      }
+    // Checked before the edit takes its lock. The check reads the module's
+    // chapters, and whether an assessment is a Baseline and which module it
+    // is in never change, so nothing is lost by reading them unlocked - and
+    // the transaction that follows needs no connection but its own.
+    const described = await this.access.assessmentFor(id, caller);
+    if (!described.isBaseline || levelSignal) {
+      await this.assertLevelSignal(described, levelSignal ?? []);
+    }
 
+    const updated = await this.editing(id, caller, async (tx, assessment) => {
       const unchanged =
         sameTable(distribution, assessment.questionDistribution ?? null) &&
         sameSignal(levelSignal, assessment.levelSignal ?? null);

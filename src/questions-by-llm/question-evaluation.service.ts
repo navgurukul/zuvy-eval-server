@@ -11,10 +11,15 @@ export class QuestionEvaluationService {
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase
   ) {}
   private readonly logger = new Logger(QuestionEvaluationService.name);
+  /**
+   * `db` is the transaction to write in, when the caller is inside one;
+   * left out, the rows are written on their own.
+   */
   async saveEvaluations(
     evaluationResponse: any,
     studentId: number,
     aiAssessmentId: number,
+    db: Pick<NodePgDatabase, 'insert'> = this.db,
   ) {
     try {
       const evaluations = evaluationResponse?.evaluations ?? [];
@@ -39,7 +44,7 @@ export class QuestionEvaluationService {
         aiAssessmentId,
       }));
 
-      await this.db.insert(questionEvaluation).values(payload);
+      await db.insert(questionEvaluation).values(payload);
       return { inserted: payload.length };
     } catch (error) {
       this.logger.error('Error creating evaluation', error);

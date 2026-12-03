@@ -239,7 +239,11 @@ describe('AiAssessmentService.submitAndScore', () => {
       totalQuestions: 10,
       percentage: 10,
     });
-    expect(level).toHaveBeenCalledWith(10);
+    // Read through the transaction, which has a connection of its own.
+    expect(level).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({ select: expect.any(Function) }),
+    );
     const saved = inserts.find((i) => i.table === studentAnswers)!
       .values as unknown[];
     expect(saved).toHaveLength(10);

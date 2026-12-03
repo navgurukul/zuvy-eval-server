@@ -40,11 +40,12 @@ export class QuestionsByLlmService {
 
   async create(
     createQuestionsByLlmDto: CreateQuestionsByLlmDto,
-    aiAssessmentId,
+    aiAssessmentId: number,
   ) {
     const { questions, levelId } = createQuestionsByLlmDto;
 
     const questionsPayload = questions.map((q) => ({
+      aiAssessmentId,
       topic: q.topic ?? null,
       difficulty: q.difficulty ?? null,
       question: q.question,

@@ -264,6 +264,7 @@ export class QuestionsController {
       Number(oldQuestionId),
       Number(questionSetId),
       Number(replacementQuestionId),
+      resolveOrgId(req),
     );
   }
 

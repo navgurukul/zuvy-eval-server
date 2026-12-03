@@ -61,8 +61,13 @@ export class StaffGuard implements CanActivate {
   canActivate(context: ExecutionContext): boolean {
     const req = context.switchToHttp().getRequest();
     if (isStaff(req?.user)) return true;
-    throw new ForbiddenException(
-      'This action is only for instructors and admins.',
-    );
+    // The same body as before, with a code beside the message so a client
+    // can tell this refusal from any other 403.
+    throw new ForbiddenException({
+      statusCode: 403,
+      code: 'STAFF_ONLY',
+      message: 'This action is only for instructors and admins.',
+      error: 'Forbidden',
+    });
   }
 }

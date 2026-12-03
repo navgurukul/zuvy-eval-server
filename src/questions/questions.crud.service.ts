@@ -646,7 +646,11 @@ export class QuestionsCrudService {
     oldQuestionId: number,
     questionSetId: number,
     newQuestionId: number,
+    orgId: number,
   ) {
+    if (!orgId) {
+      throw new BadRequestException('orgId is required');
+    }
     if (!Number.isInteger(oldQuestionId) || oldQuestionId <= 0) {
       throw new BadRequestException('oldQuestionId must be a positive integer');
     }
@@ -666,11 +670,21 @@ export class QuestionsCrudService {
         .select({
           isCommon: aiAssessmentQuestions.isCommon,
           aiAssessmentId: aiAssessmentQuestionSets.aiAssessmentId,
+          orgId: zuvyBootcampsRO.organizationId,
+          wizardStep: aiAssessment.wizardStep,
         })
         .from(aiAssessmentQuestions)
         .innerJoin(
           aiAssessmentQuestionSets,
           eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+        )
+        .innerJoin(
+          aiAssessment,
+          eq(aiAssessment.id, aiAssessmentQuestionSets.aiAssessmentId),
+        )
+        .innerJoin(
+          zuvyBootcampsRO,
+          eq(zuvyBootcampsRO.id, aiAssessment.bootcampId),
         )
         .where(
           and(
@@ -680,8 +694,19 @@ export class QuestionsCrudService {
         )
         .limit(1);
 
-      if (!target) {
+      // A set of another org is not found, exactly as one that does not
+      // exist is not: this route took any set's id from any staff member.
+      if (!target || target.orgId !== orgId) {
         throw new NotFoundException('Question not found in the requested set');
+      }
+      // The redesigned wizard builds every set to its table's mix and locks
+      // them once live. Swapping one question here would undo both.
+      if (target.wizardStep !== null) {
+        throw fail(
+          409,
+          'REPLACE_NOT_SUPPORTED',
+          'The questions of this assessment are chosen when its pool is built. Change its table and build the pool again.',
+        );
       }
 
       // Which sets change.
@@ -746,6 +771,21 @@ export class QuestionsCrudService {
         );
       }
 
+      // The replacement must be the org's own question too.
+      const [replacementQuestion] = await tx
+        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
+        .from(zuvyQuestions)
+        .where(
+          and(
+            eq(zuvyQuestions.id, newQuestionId),
+            eq(zuvyQuestions.orgId, orgId),
+          ),
+        )
+        .limit(1);
+      if (!replacementQuestion) {
+        throw new NotFoundException('Replacement question not found');
+      }
+
       const updated = await tx
         .update(aiAssessmentQuestions)
         .set({ questionId: newQuestionId, updatedAt: sql`now()` } as any)
@@ -757,18 +797,11 @@ export class QuestionsCrudService {
         )
         .returning();
 
-      const [[replacedQuestion], [replacementQuestion]] = await Promise.all([
-        tx
-          .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
-          .from(zuvyQuestions)
-          .where(eq(zuvyQuestions.id, oldQuestionId))
-          .limit(1),
-        tx
-          .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
-          .from(zuvyQuestions)
-          .where(eq(zuvyQuestions.id, newQuestionId))
-          .limit(1),
-      ]);
+      const [replacedQuestion] = await tx
+        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
+        .from(zuvyQuestions)
+        .where(eq(zuvyQuestions.id, oldQuestionId))
+        .limit(1);
 
       // The requested set's row first, so a caller reading the response as it
       // did before - one row - still gets the row it asked about.

@@ -14,7 +14,10 @@ import { zuvyBatchEnrollments, users } from 'src/db/schema/parentSchema';
 import { questionStudentAnswerRelation } from 'src/db/schema/questionStdAns';
 import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { levels } from 'src/db/schema/level';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import {
+  aiAssessment,
+  madeByEarlierFlow,
+} from 'src/db/schema/ai-assessment';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { correctAnswers } from 'src/db/schema/correctAns';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
@@ -105,6 +108,7 @@ export class AiAssessmentCrudService {
       (validStatuses as readonly string[]).includes(normalizedStatus);
 
     const conditions = [
+      madeByEarlierFlow(),
       hasBootcampFilter
         ? eq(aiAssessment.bootcampId, parsedBootcampId)
         : undefined,
@@ -365,7 +369,11 @@ export class AiAssessmentCrudService {
         const [existingAssessment] = await tx
           .select()
           .from(aiAssessment)
-          .where(eq(aiAssessment.chapterId, dto.chapterId))
+          // Only an assessment this flow made: one made by the redesigned
+          // wizard for the same chapter must not be written over.
+          .where(
+            and(eq(aiAssessment.chapterId, dto.chapterId), madeByEarlierFlow()),
+          )
           .limit(1);
 
         const assessmentValues = {
@@ -495,7 +503,7 @@ export class AiAssessmentCrudService {
         bootcampId: aiAssessment.bootcampId,
       })
       .from(aiAssessment)
-      .where(eq(aiAssessment.id, aiAssessmentId))
+      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
       .limit(1);
 
     if (!assessment) {

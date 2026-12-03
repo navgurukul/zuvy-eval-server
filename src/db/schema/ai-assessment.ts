@@ -1,6 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { Many, relations, sql } from 'drizzle-orm';
+import { Many, isNull, relations, sql } from 'drizzle-orm';
 import {
   pgTable,
   jsonb,
@@ -96,3 +96,16 @@ export const aiAssessment = main.table("ai_assessment", {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "string" }).defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "string" }).defaultNow(),
 });
+
+/**
+ * An assessment made by the earlier flow, under /ai-assessment.
+ *
+ * The redesigned wizard numbers its steps from the moment it creates an
+ * assessment; the earlier flow never set one. The two flows share this
+ * table, and each must leave the other's assessments alone: the earlier
+ * routes know nothing of time limits, proctoring, soft deletes or which set
+ * a student may be told about, so an assessment of the redesign reached
+ * through them would lose all four. Every earlier route that looks an
+ * assessment up adds this to its condition.
+ */
+export const madeByEarlierFlow = () => isNull(aiAssessment.wizardStep);

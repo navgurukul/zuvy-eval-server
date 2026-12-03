@@ -269,3 +269,45 @@ describe('explaining a question', () => {
     });
   });
 });
+
+describe('what a refusal carries', () => {
+  const bodyOf = (act: () => unknown) => {
+    try {
+      act();
+    } catch (error) {
+      return (
+        error as { getResponse(): Record<string, unknown> }
+      ).getResponse();
+    }
+    throw new Error('expected a refusal');
+  };
+  const ctx = (user: unknown) =>
+    ({
+      switchToHttp: () => ({ getRequest: () => ({ user }) }),
+    }) as never;
+
+  it('is the message it always was, with a code beside it', () => {
+    expect(
+      bodyOf(() =>
+        new StaffGuard().canActivate(ctx({ sub: '9', rolesList: ['student'] })),
+      ),
+    ).toEqual({
+      statusCode: 403,
+      code: 'STAFF_ONLY',
+      message: 'This action is only for instructors and admins.',
+      error: 'Forbidden',
+    });
+  });
+
+  it('names the missing org the way the redesigned routes do', () => {
+    const superAdmin = { sub: '1', rolesList: ['super_admin'], orgId: null };
+
+    expect(
+      bodyOf(() => resolveOrgId({ user: superAdmin, query: {} } as never)),
+    ).toMatchObject({
+      statusCode: 400,
+      code: 'ORG_CONTEXT_REQUIRED',
+      error: 'Bad Request',
+    });
+  });
+});

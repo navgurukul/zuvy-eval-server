@@ -10,7 +10,10 @@ import {
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { and, asc, eq, ilike } from 'drizzle-orm';
 import { DRIZZLE_DB } from 'src/db/constant';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import {
+  aiAssessment,
+  madeByEarlierFlow,
+} from 'src/db/schema/ai-assessment';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
@@ -259,7 +262,7 @@ export class AiAssessmentMappingService {
         publishedAt: aiAssessment.publishedAt,
       })
       .from(aiAssessment)
-      .where(eq(aiAssessment.id, aiAssessmentId))
+      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
       .limit(1);
 
     if (!assessmentRow) {

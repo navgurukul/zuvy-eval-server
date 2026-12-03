@@ -33,14 +33,23 @@ export function resolveOrgId(req: OrgAwareRequest): number {
 
   const fromQuery = parseOrgId(req.query?.orgId);
   if (fromQuery && !isSuperAdmin(req.user)) {
-    throw new ForbiddenException(
-      'Only a super admin may choose the org with ?orgId=.',
-    );
+    throw new ForbiddenException({
+      statusCode: 403,
+      code: 'ORG_CHOICE_NOT_ALLOWED',
+      message: 'Only a super admin may choose the org with ?orgId=.',
+      error: 'Forbidden',
+    });
   }
   if (!fromQuery) {
-    throw new BadRequestException(
-      'orgId is required. Super admin must pass orgId as a query param.',
-    );
+    // The code the redesigned routes use for the same refusal, so the
+    // super admin's 'open it from its organization' page reacts to both.
+    throw new BadRequestException({
+      statusCode: 400,
+      code: 'ORG_CONTEXT_REQUIRED',
+      message:
+        'orgId is required. Super admin must pass orgId as a query param.',
+      error: 'Bad Request',
+    });
   }
   return fromQuery;
 }

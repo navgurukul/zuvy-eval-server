@@ -8,7 +8,10 @@ import {
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { DRIZZLE_DB } from 'src/db/constant';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import {
+  aiAssessment,
+  madeByEarlierFlow,
+} from 'src/db/schema/ai-assessment';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
@@ -139,7 +142,9 @@ export class AiAssessmentMappingHelpers {
     const [assessment] = await tx
       .select()
       .from(aiAssessment)
-      .where(eq(aiAssessment.id, aiAssessmentId))
+      // The redesign builds its own sets; mapping one of its assessments
+      // here would replace them, live or not.
+      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
       .limit(1);
 
     if (!assessment) {
@@ -188,7 +193,14 @@ export class AiAssessmentMappingHelpers {
     const [first] = await tx
       .select({ id: aiAssessment.id })
       .from(aiAssessment)
-      .where(eq(aiAssessment.bootcampId, assessment.bootcampId))
+      // First among this flow's own: an assessment of the redesign made
+      // earlier in the bootcamp does not take the place.
+      .where(
+        and(
+          eq(aiAssessment.bootcampId, assessment.bootcampId),
+          madeByEarlierFlow(),
+        ),
+      )
       .orderBy(aiAssessment.id)
       .limit(1);
     return first?.id === assessment.id;

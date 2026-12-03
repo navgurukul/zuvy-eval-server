@@ -22,6 +22,7 @@ const paramsOf = (cond: SQL) => dialect.sqlToQuery(cond).params;
 const OLD = 4202;
 const NEW = 9001;
 const REQUESTED_SET = 23;
+const ORG = 4;
 const ALL_SETS = [21, 22, 23, 24, 25, 26];
 
 type Row = { questionSetId: number; questionId: number; isCommon: boolean };
@@ -40,16 +41,30 @@ function chain(result: unknown[]) {
 
 function build(opts: {
   rows: Row[];
-  target: { isCommon: boolean; aiAssessmentId: number } | null;
+  target: {
+    isCommon: boolean;
+    aiAssessmentId: number;
+    orgId?: number;
+    wizardStep?: number | null;
+  } | null;
+  /** Whether the org has the replacement question. */
+  replacementInOrg?: boolean;
   holding?: number[];
   clashes?: number[];
 }) {
-  const answers: unknown[][] = [opts.target ? [opts.target] : []];
+  const answers: unknown[][] = [
+    opts.target ? [{ orgId: ORG, wizardStep: null, ...opts.target }] : [],
+  ];
   if (opts.target?.isCommon) {
     answers.push((opts.holding ?? []).map((setId) => ({ setId })));
   }
   answers.push((opts.clashes ?? []).map((setId) => ({ setId })));
-  answers.push([{ id: OLD, question: 'wug' }], [{ id: NEW, question: 'lorp' }]);
+  // The replacement is looked up in the org before anything changes; the
+  // question it replaces is read afterwards, for the response.
+  answers.push(
+    opts.replacementInOrg === false ? [] : [{ id: NEW, question: 'lorp' }],
+    [{ id: OLD, question: 'wug' }],
+  );
 
   const updates: SQL[] = [];
   let selects = 0;
@@ -102,7 +117,7 @@ describe('replacing a question in a question set', () => {
       holding: ALL_SETS,
     });
 
-    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW);
+    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG);
 
     expect(updates).toHaveLength(1);
     const params = paramsOf(updates[0]);
@@ -121,7 +136,7 @@ describe('replacing a question in a question set', () => {
       holding: ALL_SETS,
     });
 
-    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW);
+    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG);
 
     expect(result).toMatchObject({
       questionSetId: REQUESTED_SET,
@@ -145,7 +160,7 @@ describe('replacing a question in a question set', () => {
       target: { isCommon: false, aiAssessmentId: 5 },
     });
 
-    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW);
+    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG);
 
     const params = paramsOf(updates[0]);
     expect(params).toContain(REQUESTED_SET);
@@ -165,7 +180,7 @@ describe('replacing a question in a question set', () => {
     });
 
     await expect(
-      service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW),
+      service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG),
     ).rejects.toThrow('Replacement question already exists in the set');
     expect(updates).toHaveLength(0);
   });
@@ -181,7 +196,7 @@ describe('replacing a question in a question set', () => {
     });
 
     const error = await service
-      .replaceInQuestionSet(OLD, REQUESTED_SET, NEW)
+      .replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG)
       .catch((e: unknown) => e);
 
     expect(error).toBeInstanceOf(BadRequestException);
@@ -194,7 +209,7 @@ describe('replacing a question in a question set', () => {
     const { service, updates } = build({ rows: [], target: null });
 
     await expect(
-      service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW),
+      service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG),
     ).rejects.toBeInstanceOf(NotFoundException);
     expect(updates).toHaveLength(0);
   });
@@ -208,10 +223,69 @@ describe('replacing a question in a question set', () => {
       [OLD, REQUESTED_SET, 1.5],
     ]) {
       await expect(
-        service.replaceInQuestionSet(oldId, setId, newId),
+        service.replaceInQuestionSet(oldId, setId, newId, ORG),
       ).rejects.toBeInstanceOf(BadRequestException);
     }
     expect(selectCount()).toBe(0);
     expect(updates).toHaveLength(0);
+  });
+});
+
+describe('whose sets may be changed', () => {
+  const own: Row[] = [
+    { questionSetId: REQUESTED_SET, questionId: OLD, isCommon: false },
+  ];
+
+  it("does not find a set of another org, and changes nothing", async () => {
+    const { service, updates } = build({
+      rows: own,
+      target: { isCommon: false, aiAssessmentId: 5, orgId: 9 },
+    });
+
+    await expect(
+      service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG),
+    ).rejects.toBeInstanceOf(NotFoundException);
+    expect(updates).toHaveLength(0);
+  });
+
+  it("does not take a replacement from another org's bank", async () => {
+    const { service, updates } = build({
+      rows: own,
+      target: { isCommon: false, aiAssessmentId: 5 },
+      replacementInOrg: false,
+    });
+
+    const error = await service
+      .replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG)
+      .catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(NotFoundException);
+    expect((error as Error).message).toBe('Replacement question not found');
+    expect(updates).toHaveLength(0);
+  });
+
+  it('leaves the sets of the redesigned wizard alone', async () => {
+    // Built to the table's mix and locked once live; one swap undoes both.
+    const { service, updates } = build({
+      rows: own,
+      target: { isCommon: false, aiAssessmentId: 15, wizardStep: 6 },
+    });
+
+    const error = (await service
+      .replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG)
+      .catch((e: unknown) => e)) as { code?: string; getStatus(): number };
+
+    expect(error.code).toBe('REPLACE_NOT_SUPPORTED');
+    expect(error.getStatus()).toBe(409);
+    expect(updates).toHaveLength(0);
+  });
+
+  it('needs to know the org it is acting in', async () => {
+    const { service, selectCount } = build({ rows: own, target: null });
+
+    await expect(
+      service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, 0),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(selectCount()).toBe(0);
   });
 });

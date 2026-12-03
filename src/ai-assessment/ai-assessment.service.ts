@@ -19,7 +19,10 @@ import { studentAnswers } from 'src/db/schema/studentAnswer';
 import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { levels } from 'src/db/schema/level';
 import { resolveLevelBand } from 'src/level/level-band.util';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import {
+  aiAssessment,
+  madeByEarlierFlow,
+} from 'src/db/schema/ai-assessment';
 import { correctAnswers } from 'src/db/schema/correctAns';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
 import {
@@ -150,7 +153,9 @@ export class AiAssessmentService {
           bootcampId: aiAssessment.bootcampId,
         })
         .from(aiAssessment)
-        .where(eq(aiAssessment.id, assessmentId))
+        // An assessment of the redesign is submitted through its own route,
+        // which holds the attempt to its time limit and proctoring.
+        .where(and(eq(aiAssessment.id, assessmentId), madeByEarlierFlow()))
         .limit(1);
 
       if (
@@ -284,8 +289,13 @@ export class AiAssessmentService {
         questionSetId: studentAssessment.questionSetId,
       })
       .from(studentAssessment)
+      .innerJoin(
+        aiAssessment,
+        eq(aiAssessment.id, studentAssessment.aiAssessmentId),
+      )
       .where(
         and(
+          madeByEarlierFlow(),
           eq(studentAssessment.studentId, studentId),
           eq(studentAssessment.aiAssessmentId, assessmentId),
         ),
@@ -443,7 +453,7 @@ export class AiAssessmentService {
         endDatetime: aiAssessment.endDatetime,
       })
       .from(aiAssessment)
-      .where(eq(aiAssessment.id, assessmentId))
+      .where(and(eq(aiAssessment.id, assessmentId), madeByEarlierFlow()))
       .limit(1);
 
     if (!row) {
@@ -501,7 +511,9 @@ export class AiAssessmentService {
             startDatetime: aiAssessment.startDatetime,
           })
           .from(aiAssessment)
-          .where(eq(aiAssessment.id, aiAssessmentId))
+          .where(
+            and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()),
+          )
           .limit(1);
 
         if (
@@ -685,6 +697,10 @@ export class AiAssessmentService {
     if (Number.isNaN(parsedBootcampId)) return [];
 
     const conditions: any[] = [
+      // The redesign's assessments have their own student routes; listed
+      // here they would carry the id of the student's set, and with it
+      // their level.
+      madeByEarlierFlow(),
       eq(studentAssessment.studentId, Number(userId)),
       eq(aiAssessment.bootcampId, parsedBootcampId),
       or(
@@ -763,6 +779,7 @@ export class AiAssessmentService {
       )
       .where(
         and(
+          madeByEarlierFlow(),
           eq(studentAssessment.studentId, userId),
           eq(studentAssessment.aiAssessmentId, aiAssessmentId),
         ),

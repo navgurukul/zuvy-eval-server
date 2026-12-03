@@ -4,8 +4,8 @@
 |---|---|
 | **Service** | `zuvy-eval-server` (NestJS, Drizzle, Postgres, BullMQ) |
 | **Design source** | *Adaptive Assessment Workflow Redesign.pdf*, 28 pages. Page numbers below (p1 to p28) refer to it. |
-| **Prepared** | 2 December 2026 |
-| **Status** | Nothing here is built unless a ticket says so. One piece is done: the pool arithmetic of BE-07. |
+| **Prepared** | 2 December 2026. Updated 3 December 2026 with the decisions in section 0. |
+| **Status** | BE-01 to BE-37 are built on the branch `feat/adaptive_redesign_backend`. BE-38 waits for the new frontend to go live. |
 | **Size** | 38 tickets in 7 groups: 4 large, 21 medium, 13 small |
 
 ## How to use this document
@@ -33,12 +33,33 @@ Sizes are rough: **S** is about a day, **M** is two to three days, **L** is abou
 
 ---
 
+## 0. Decided during the build (3 December 2026)
+
+These were settled after the tickets were written. The tickets below have been corrected to match; this table is the list of what changed.
+
+| # | Decision | Tickets |
+|---|---|---|
+| 1 | **The Baseline has one set.** The first adaptive assessment in a module is the Baseline, and every student takes the same set. It has no common and unique split, no level signal, and its pool is exactly the table. Every later assessment in the module has six sets. The design shows six for the Baseline too; the product owner chose one. | BE-05, BE-07, BE-08, BE-11, BE-12, BE-27, A.1, A.8 |
+| 2 | The assessment response carries `pool.setCount` and `pool.sets: [{ id, levelCode }]`, not a map keyed by level. A Baseline's one set has `levelCode: null`. | BE-14, C.4 |
+| 3 | No background sweep. An attempt whose time is up is closed the next time anything reads it: the student's card, a start, a save, a submit, or a staff report. | BE-29 |
+| 4 | `GET /questions/generation-requests/current` returns `{ "request": … }`, with `null` inside when there is nothing to show, so the body is always JSON. | BE-21 |
+| 5 | `bloomsLevel` accepts the six Bloom levels in any case (`remember`, `understand`, `apply`, `analyze`, `evaluate`, `create`). The dialog offers the first four; the other two are accepted so a client that already sends them is not refused. | BE-20 |
+| 6 | Topics are named by id. Propose takes `{ topicIds }`; the blueprint takes `{ distribution, levelSignal }` and each distribution row carries its `topicId`. The name is always read from the org's topic list. | BE-07, BE-09 |
+| 7 | The migration runner keeps the two new tables in a list of their own. Its row-count guard and its list are unchanged. | BE-01 |
+| 8 | Retry and "Generate the remaining N" are not held to the assessment's minimum a second time: they ask for what the first request asked. | BE-10, BE-22 |
+| 9 | A request may ask for at most 500 questions and carry at most 8,000 characters of course content. | BE-20 |
+| 10 | A request closed as stale is looked at again when one of its jobs ends later, so its state always follows what the bank holds. | BE-19 |
+| 11 | A question a student has answered is never deleted, whatever became of its assessment. A refusal says which: `reason` is `in_assessment` or `has_student_answers`. Bulk delete also returns `notFound`. | BE-24 |
+| 12 | Deleting a topic in use is refused with `409 TOPIC_IN_USE`. | BE-25 |
+
+---
+
 ## 1. What the redesign changes
 
 | # | Today | New design |
 |---|---|---|
 | 1 | One assessment per chapter. Saving again overwrites it. | Many adaptive assessments per module. Students see only the most recently saved one. Older ones are kept for reports. |
-| 2 | "Baseline" is the first assessment in the **bootcamp** and gets one set. | "Baseline" is only a tag on the first adaptive assessment in the **module**. Admin-only. It still gets all 6 sets. |
+| 2 | "Baseline" is the first assessment in the **bootcamp** and gets one set. | "Baseline" is the first adaptive assessment in the **module**. The tag is admin-only. It has **one set**, which every student takes (decision 1 in section 0; the design shows six). Every later assessment has six. |
 | 3 | The instructor picks topics and a total. The server decides the mix. | A six-step wizard. The instructor edits a **topic × difficulty** table per set. The server proposes one, checks it against the bank, and reports exactly what is short. |
 | 4 | Each level's set has its own difficulty mix (A+ is 75% hard, E is 80% easy). | Every set has the **same** topic and difficulty mix. Sets differ in which questions they hold. |
 | 5 | Sets are built by vector search on topic, not limited to the org. | Sets are built from the org's own bank by topic and difficulty, so the counts shown are the counts used. |
@@ -261,7 +282,7 @@ Sizes are rough: **S** is about a day, **M** is two to three days, **L** is abou
 **Build**
 
 - Migration `migrations/003_adaptive_redesign.sql` with every column and table in Appendix B, using `ADD COLUMN IF NOT EXISTS` and `CREATE TABLE IF NOT EXISTS`.
-- Teach the runner those two statement forms, for eval tables only. Its row-count guard stays exactly as it is. Add the two new tables to its list.
+- Teach the runner those two statement forms, for eval tables only. Its row-count guard stays exactly as it is. The two new tables go in a list of their own, apart from the guard's.
 - Update the Drizzle schema files to match.
 
 **Data:** `ai_assessment` (+16 columns), `student_assessment` (+10), `zuvy_questions` (+1), new `question_generation_requests`, new `ai_assessment_violations`.
@@ -386,7 +407,7 @@ A read-only service over the shared database. It never writes to a Zuvy table. T
 **Build**
 
 - Always create a new row. Never overwrite.
-- Set `is_baseline` when the module has no other adaptive assessment that is not deleted.
+- Set `is_baseline` when the module has no other adaptive assessment that is not deleted. A Baseline is built as one set (Appendix A.8).
 - Record `created_by`. Start at `wizard_step = 1`, `pool_status = 'not_built'`, `status = 'draft'`.
 - Do **not** create `student_assessment` rows for every student. Rows are created when a student starts (BE-27).
 - `PATCH` to edit the four fields while it is a draft. Changing the questions per set marks a built pool `stale`.
@@ -452,10 +473,11 @@ A read-only service over the shared database. It never writes to a Zuvy table. T
 
 - **Done already:** the arithmetic, in `src/adaptive-assessment/pool-plan.util.ts`, with tests that reproduce every number on p3, p4 and p18. Formulas are in Appendix A.
 - **To do:** the two routes below, reading the bank's counts for the org.
+- For a Baseline the check is for one set: nothing is common, and each cell needs exactly its count in the table.
 
 **API**
 
-- `POST /adaptive-assessment/assessments/:id/distribution/propose` with `{ topics: [{ topicId, topicName }] }` returns a table and its check.
+- `POST /adaptive-assessment/assessments/:id/distribution/propose` with `{ topicIds: [1, 2, 3] }` returns a table and its check. Names are read from the org's topic list.
 - `POST /adaptive-assessment/assessments/:id/distribution/check` with `{ distribution }` returns the check without saving.
 
 ```json
@@ -505,6 +527,7 @@ A read-only service over the shared database. It never writes to a Zuvy table. T
 
 - A route listing the module's graded chapters, latest first, with the latest three selected and weighted 50 / 30 / 20 (two chapters: 60 / 40; one: 100).
 - Validation when saved (in BE-09): at least one chapter, each a graded chapter of this module, each weight a whole number from 1 to 100, total exactly 100, no chapter twice.
+- A Baseline needs no level signal: with one set there is nothing to choose between.
 
 **API:** `GET /adaptive-assessment/modules/:moduleId/graded-chapters`
 
@@ -547,7 +570,7 @@ A read-only service over the shared database. It never writes to a Zuvy table. T
 - Saving after the pool was built marks it `stale`.
 - `wizard_step` records the furthest step reached, so reopening goes to the right step.
 
-**API:** `PUT /adaptive-assessment/assessments/:id/blueprint` with `{ topics, distribution, levelSignal }`
+**API:** `PUT /adaptive-assessment/assessments/:id/blueprint` with `{ distribution, levelSignal }`. Each distribution row is `{ topicId, easy, medium, hard }`, so the rows are the selected topics. `levelSignal` is left out for a Baseline.
 
 **Data:** `ai_assessment.pool_topics` (existing), `question_distribution`, `level_signal`, `wizard_step`, `pool_status`.
 
@@ -607,7 +630,7 @@ A read-only service over the shared database. It never writes to a Zuvy table. T
 A new builder that uses the saved table and the org's bank. The old mapping stays for the old routes.
 
 1. Refuse unless the check says `canBuild`. Return `409 POOL_SHORT` with the shortage list, or `DISTRIBUTION_TOTAL_MISMATCH`.
-2. In one transaction, remove this assessment's earlier sets and create six, in the order A+, A, B, C, D, E.
+2. In one transaction, remove this assessment's earlier sets and create six, in the order A+, A, B, C, D, E. A Baseline gets one set instead, labelled `BASELINE`, with no level.
 3. For each topic and difficulty, take the org's questions. Put questions no other assessment in this module uses first.
 4. Take the cell's common questions; give them to all six sets.
 5. For each set take the cell's unique questions from what is left, preferring questions whose level tag matches the set. A question goes to one set only.
@@ -633,7 +656,7 @@ A new builder that uses the saved table and the org's bank. The old mapping stay
 
 **Done when**
 
-- [ ] Six sets exist, ids rising from A+ to E.
+- [ ] Six sets exist, ids rising from A+ to E. A Baseline has exactly one set, holding the table's questions and nothing common.
 - [ ] Every set has the same 8 common questions and 12 of its own; no question is in two sets as unique; no set holds a question twice.
 - [ ] Every set's topic and difficulty counts equal the table.
 - [ ] Every question belongs to the caller's org.
@@ -674,7 +697,7 @@ A new builder that uses the saved table and the org's bank. The old mapping stay
 
 - [ ] Sets come back A+ first.
 - [ ] `answer` is the text of the correct option.
-- [ ] The `common` list is identical in all six sets.
+- [ ] The `common` list is identical in all six sets. A Baseline returns one set with an empty `common` list.
 - [ ] `POOL_NOT_BUILT` when the pool is not built or is stale.
 
 ---
@@ -771,7 +794,7 @@ A new builder that uses the saved table and the org's bank. The old mapping stay
 - [ ] A scheduled assessment whose start has passed reports `published`; one whose end has passed reports `ended`.
 - [ ] The schedule can be changed before the start and not after.
 - [ ] Every editing route refuses a live assessment.
-- [ ] The response has `setIds` in A+ to E order and the topic names.
+- [ ] The response has `pool.sets` in A+ to E order and the topic names.
 
 ---
 
@@ -935,8 +958,8 @@ A new builder that uses the saved table and the org's bank. The old mapping stay
 **Build**
 
 - Add `context` (course content, passed to the prompt), `sourceAssessmentId`, `retryOfRequestId`.
-- Accept `bloomsLevel` only as `remember`, `understand`, `apply` or `analyze`.
-- Refuse a request with a total of 0, and cap the total per request.
+- Accept `bloomsLevel` only as one of the six Bloom levels, in any case: `remember`, `understand`, `apply`, `analyze`, `evaluate`, `create`. The dialog offers the first four.
+- Refuse a request with a total of 0, and cap the total per request at 500 questions. Course content is capped at 8,000 characters.
 - Return the request id.
 
 **API:** `POST /questions/generate`
@@ -1001,12 +1024,12 @@ Response: `{ "generationRequestId": 204, "status": "generating", "totalRequested
 }
 ```
 
-`current` returns `null` when there is nothing to show.
+`current` returns `{ "request": { … } }`, and `{ "request": null }` when there is nothing to show.
 
 **Done when**
 
 - [ ] While generating, `canDismiss` is false and dismiss is refused.
-- [ ] After dismiss, `current` returns `null`.
+- [ ] After dismiss, `current` returns `{ "request": null }`.
 - [ ] Retry is refused unless the request failed.
 - [ ] One user never sees another user's request.
 - [ ] A student token gets `403`.
@@ -1205,7 +1228,7 @@ Returns `{ "assessmentId": null }` when the module has no assessment for student
 
 **Build**
 
-- On the first start: check enrolment and that the assessment is open; compute the student's level signal from the assessment's chosen chapters and weights (Appendix A.5); map it to a level through the `levels` table; pick that level's set, or Set C with no result.
+- On the first start: check enrolment and that the assessment is open; compute the student's level signal from the assessment's chosen chapters and weights (Appendix A.5); map it to a level through the `levels` table; pick that level's set, or Set C with no result. For a Baseline none of that happens: every student gets its one set.
 - Store the attempt: the set, `started_at`, `deadline_at`, and the signal used.
 - Return the set's questions in the student's own order, without correct answers.
 - Starting again returns the same attempt, never a new one.
@@ -1282,7 +1305,7 @@ Returns `{ "assessmentId": null }` when the module has no assessment for student
 - The deadline is `started_at + time limit`, or the assessment's end if that is sooner. The server's clock decides.
 - A submit that arrives within 30 seconds after the deadline is accepted as sent.
 - A later one is scored from the answers saved before the deadline.
-- An attempt nobody submitted is closed and scored from its saved answers the first time it is read after its deadline: by the student's state card, by a report, or by a sweep that runs every few minutes.
+- An attempt nobody submitted is closed and scored from its saved answers the first time it is read after its deadline: by the student's state card, a start, a save, a submit, or a staff report. There is no background sweep.
 - Such an attempt is marked `submission_type = 'timer'`.
 
 **Done when**
@@ -1573,6 +1596,8 @@ Steps 2 to 4 and step 5 do not depend on each other and can be built by two peop
 
 For `N` questions per set: `common = round(0.4 × N)`, `unique = N − common`. The pool holds `common + 6 × unique` different questions. For 20: 8, 12 and **80**.
 
+A Baseline has one set: `common = 0`, `unique = N`, and the pool holds `N` questions. For 20: 0, 20 and **20**.
+
 ### A.2 What the pool needs
 
 The table gives a count `n` for each topic and difficulty (a "cell"). The counts add up to `N`.
@@ -1580,7 +1605,7 @@ The table gives a count `n` for each topic and difficulty (a "cell"). The counts
 1. Each cell's ideal share of the common questions is `n × common ÷ N`.
 2. Give each cell the whole part of its share. Hand the common questions left over, one each, to the cells with the largest fractional part. A tie goes to the larger `n`, then the earlier topic, then easy before medium before hard.
 3. `cellUnique = n − cellCommon`.
-4. **`needs = cellCommon + 6 × cellUnique`**.
+4. **`needs = cellCommon + 6 × cellUnique`**. For a Baseline, `needs = n`.
 5. `has` is the org's count for that topic and difficulty. `short = max(0, needs − has)`.
 6. A topic is "Enough" when none of its cells is short; otherwise "`sum` short".
 
@@ -1625,6 +1650,8 @@ Among a module's assessments that are not deleted and are scheduled or published
 ### A.8 Baseline
 
 The first adaptive assessment in a module that is not deleted, decided when it is created. Stored on the assessment. Staff only.
+
+A Baseline has **one set**, labelled `BASELINE`, with no level. Every student who takes it gets that set, in their own question order. It has no common questions and no level signal, and its result is recorded like any other. Assessments created after it have six sets.
 
 ### A.9 Display status
 
@@ -1794,9 +1821,11 @@ Returned by `GET /adaptive-assessment/assessments/:id`.
                       "easy": 2, "medium": 4, "hard": 2 } ],
   "levelSignal": [ { "chapterId": 6701, "title": "Module Assessment",
                      "type": "assessment", "weightage": 50 } ],
-  "pool": { "status": "built", "builtAt": "…", "sets": 6, "common": 8, "unique": 12,
+  "pool": { "status": "built", "builtAt": "…", "setCount": 6, "common": 8, "unique": 12,
             "mixPerSet": { "easy": 6, "medium": 9, "hard": 5 },
-            "setIds": { "A+": 61, "A": 62, "B": 63, "C": 64, "D": 65, "E": 66 } },
+            "sets": [ { "id": 61, "levelCode": "A+" }, { "id": 62, "levelCode": "A" },
+                      { "id": 63, "levelCode": "B" }, { "id": 64, "levelCode": "C" },
+                      { "id": 65, "levelCode": "D" }, { "id": 66, "levelCode": "E" } ] },
   "settings": { "passingPercentage": 60, "timeLimitMinutes": 45,
                 "proctoring": { "copyPaste": true, "tabChange": true, "maxViolations": 3 } },
   "schedule": { "startDatetime": "2026-10-10T10:00:00+05:30",

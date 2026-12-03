@@ -1,5 +1,6 @@
 import {
   ADAPTIVE_SETS,
+  BASELINE_SET,
   DIFFICULTIES,
   SET_COUNT,
   TopicAvailability,
@@ -11,6 +12,7 @@ import {
   levelSignalScore,
   planPool,
   proposeDistribution,
+  setCountFor,
   shortageAsGenerationCounts,
   splitCommonUnique,
 } from './pool-plan.util';
@@ -384,6 +386,59 @@ describe('proposeDistribution', () => {
       table[i].easy + table[i].medium + table[i].hard;
     expect(total(1)).toBeGreaterThanOrEqual(total(0));
     expect(total(0)).toBeGreaterThan(0);
+  });
+});
+
+describe('a Baseline assessment', () => {
+  // A module's first adaptive assessment has one set that every student
+  // gets, so nothing is common or unique and the pool is the set itself.
+
+  it('has one set; every other assessment has six', () => {
+    expect(setCountFor(true)).toBe(1);
+    expect(setCountFor(false)).toBe(SET_COUNT);
+    expect(BASELINE_SET).toEqual({
+      setIndex: 1,
+      levelCode: null,
+      label: 'BASELINE',
+    });
+  });
+
+  it('needs exactly the questions its table asks for', () => {
+    expect(splitCommonUnique(20, 1)).toEqual({
+      common: 0,
+      unique: 20,
+      poolSize: 20,
+    });
+
+    const plan = planPool(TABLE, 20, 1);
+
+    expect(plan.sets).toBe(1);
+    expect(plan.poolSize).toBe(20);
+    expect(plan.cells.map((c) => c.needs)).toEqual([2, 4, 2, 2, 3, 2, 2, 2, 1]);
+    expect(plan.cells.every((c) => c.common === 0)).toBe(true);
+    expect(plan.mixPerSet).toEqual({ easy: 6, medium: 9, hard: 5 });
+  });
+
+  it('is short only where the bank cannot fill the one set', () => {
+    // The same bank that leaves six sets 28 short: only Error Handling, with
+    // no questions at all, is short for a single set - by its own 5.
+    const check = checkPool(TABLE, 20, BANK_BEFORE, 1);
+
+    expect(check.totalShort).toBe(5);
+    expect(check.topics.map((t) => t.status)).toEqual([
+      'enough',
+      'enough',
+      'short',
+    ]);
+    expect(shortageAsGenerationCounts(check.shortages)).toEqual([
+      { topicId: 3, topicName: 'Error Handling', easy: 2, medium: 2, hard: 1 },
+    ]);
+  });
+
+  it('leaves the six-set numbers exactly as they were', () => {
+    expect(planPool(TABLE, 20)).toEqual(planPool(TABLE, 20, SET_COUNT));
+    expect(planPool(TABLE, 20).sets).toBe(6);
+    expect(checkPool(TABLE, 20, BANK_BEFORE).totalShort).toBe(28);
   });
 });
 

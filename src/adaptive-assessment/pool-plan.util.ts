@@ -31,6 +31,25 @@ export const ADAPTIVE_SETS = [
   { setIndex: 6, levelCode: 'E', label: 'SET_E' },
 ] as const;
 
+/**
+ * The one set of a Baseline assessment.
+ *
+ * A module's first adaptive assessment is its Baseline: there is nothing yet
+ * to tell students apart by, so everyone gets the same set, and it has no
+ * common and unique parts. The label is the one the earlier flow gave its
+ * baseline set.
+ */
+export const BASELINE_SET = {
+  setIndex: 1,
+  levelCode: null,
+  label: 'BASELINE',
+} as const;
+
+/** How many sets an assessment has: one for a Baseline, otherwise six. */
+export function setCountFor(isBaseline: boolean): number {
+  return isBaseline ? 1 : SET_COUNT;
+}
+
 /** The set for a student with no results in the module. */
 export const DEFAULT_LEVEL_CODE = 'C';
 
@@ -102,11 +121,17 @@ export function apportion(weights: number[], total: number): number[] {
   return shares;
 }
 
-/** How one set of `perSet` questions divides into common and its own. */
-export function splitCommonUnique(perSet: number) {
-  const common = Math.round((perSet * COMMON_PERCENT) / 100);
+/**
+ * How one set of `perSet` questions divides into common and its own.
+ *
+ * With a single set - a Baseline - nothing is shared, so every question is
+ * the set's own and the pool is just the set.
+ */
+export function splitCommonUnique(perSet: number, setCount = SET_COUNT) {
+  const common =
+    setCount === 1 ? 0 : Math.round((perSet * COMMON_PERCENT) / 100);
   const unique = perSet - common;
-  return { common, unique, poolSize: common + SET_COUNT * unique };
+  return { common, unique, poolSize: common + setCount * unique };
 }
 
 function assertCount(value: unknown, what: string): number {
@@ -136,13 +161,18 @@ export type PoolCell = {
  * The common questions are shared between the cells in proportion to each
  * cell's size (see apportion), so a cell that is a quarter of the set carries
  * about a quarter of the common questions. A cell then needs its common
- * questions once and its own questions six times over - once per set.
+ * questions once and its own questions once per set: six times over, or once
+ * for a Baseline, whose single set needs exactly what the table says.
  *
  * A table whose counts do not add up to `perSet` is still planned, on the
  * total it actually has, so the instructor sees sensible numbers while they
  * are mid-edit; `totalMatches` says whether it can be built.
  */
-export function planPool(distribution: TopicDistribution[], perSet: number) {
+export function planPool(
+  distribution: TopicDistribution[],
+  perSet: number,
+  setCount = SET_COUNT,
+) {
   assertCount(perSet, 'Questions per set');
 
   const flat = distribution.flatMap((row) =>
@@ -158,7 +188,7 @@ export function planPool(distribution: TopicDistribution[], perSet: number) {
   );
 
   const totalPerSet = flat.reduce((sum, cell) => sum + cell.perSet, 0);
-  const { common, unique, poolSize } = splitCommonUnique(totalPerSet);
+  const { common, unique, poolSize } = splitCommonUnique(totalPerSet, setCount);
   const commonShares = apportion(
     flat.map((cell) => cell.perSet),
     common,
@@ -171,7 +201,7 @@ export function planPool(distribution: TopicDistribution[], perSet: number) {
       ...cell,
       common: cellCommon,
       unique: cellUnique,
-      needs: cellCommon + SET_COUNT * cellUnique,
+      needs: cellCommon + setCount * cellUnique,
     };
   });
 
@@ -179,6 +209,7 @@ export function planPool(distribution: TopicDistribution[], perSet: number) {
   for (const cell of cells) mixPerSet[cell.difficulty] += cell.perSet;
 
   return {
+    sets: setCount,
     perSet,
     totalPerSet,
     totalMatches: totalPerSet === perSet,
@@ -213,8 +244,9 @@ export function checkPool(
   distribution: TopicDistribution[],
   perSet: number,
   availability: TopicAvailability[],
+  setCount = SET_COUNT,
 ) {
-  const plan = planPool(distribution, perSet);
+  const plan = planPool(distribution, perSet, setCount);
   const bank = new Map(availability.map((a) => [topicNameKey(a.topicName), a]));
 
   const cells: CheckedCell[] = plan.cells.map((cell) => {

@@ -6,8 +6,9 @@ import {
 } from '@nestjs/common';
 import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { and, desc, eq, ne, notInArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
+import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.question-set.schema';
 import {
   questionIndexOutbox,
   zuvyQuestions,
@@ -356,58 +357,131 @@ export class QuestionsCrudService {
       throw new BadRequestException('questionSetId must be a positive integer');
     }
 
-    // Ensure replacement isn't already present in the set (unique constraint)
-    const existing = await this.db
-      .select()
-      .from(aiAssessmentQuestions)
-      .where(
-        and(
-          eq(aiAssessmentQuestions.questionSetId, questionSetId),
-          eq(aiAssessmentQuestions.questionId, newQuestionId),
-        ),
-      )
-      .limit(1);
+    // One transaction, so the sets of an assessment can never be left half
+    // replaced: either every set that held the question changes, or none does.
+    return this.db.transaction(async (tx) => {
+      const [target] = await tx
+        .select({
+          isCommon: aiAssessmentQuestions.isCommon,
+          aiAssessmentId: aiAssessmentQuestionSets.aiAssessmentId,
+        })
+        .from(aiAssessmentQuestions)
+        .innerJoin(
+          aiAssessmentQuestionSets,
+          eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+        )
+        .where(
+          and(
+            eq(aiAssessmentQuestions.questionSetId, questionSetId),
+            eq(aiAssessmentQuestions.questionId, oldQuestionId),
+          ),
+        )
+        .limit(1);
 
-    if (existing.length > 0) {
-      throw new BadRequestException(
-        'Replacement question already exists in the set',
-      );
-    }
+      if (!target) {
+        throw new NotFoundException('Question not found in the requested set');
+      }
 
-    const [[replacedQuestion], [replacementQuestion]] = await Promise.all([
-      this.db
-        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
-        .from(zuvyQuestions)
-        .where(eq(zuvyQuestions.id, oldQuestionId))
-        .limit(1),
-      this.db
-        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
-        .from(zuvyQuestions)
-        .where(eq(zuvyQuestions.id, newQuestionId))
-        .limit(1),
-    ]);
+      // Which sets change.
+      //
+      // A common question sits in every set of the assessment, so it is the
+      // same question for every student whatever their level. Replacing it in
+      // the one set an instructor happened to be looking at - which is all
+      // this used to do - left the old question in the other five, and
+      // students at those levels went on seeing a question the instructor
+      // believed was gone. A question that is not common belongs to one set
+      // only, and only that set changes.
+      let setIds = [questionSetId];
+      if (target.isCommon) {
+        const holding = await tx
+          .select({ setId: aiAssessmentQuestions.questionSetId })
+          .from(aiAssessmentQuestions)
+          .innerJoin(
+            aiAssessmentQuestionSets,
+            eq(
+              aiAssessmentQuestionSets.id,
+              aiAssessmentQuestions.questionSetId,
+            ),
+          )
+          .where(
+            and(
+              eq(
+                aiAssessmentQuestionSets.aiAssessmentId,
+                target.aiAssessmentId,
+              ),
+              eq(aiAssessmentQuestions.questionId, oldQuestionId),
+              eq(aiAssessmentQuestions.isCommon, true),
+            ),
+          );
+        setIds = [...new Set([questionSetId, ...holding.map((h) => h.setId)])];
+      }
 
-    const [row] = await this.db
-      .update(aiAssessmentQuestions)
-      .set({ questionId: newQuestionId, updatedAt: sql`now()` } as any)
-      .where(
-        and(
-          eq(aiAssessmentQuestions.questionSetId, questionSetId),
-          eq(aiAssessmentQuestions.questionId, oldQuestionId),
-        ),
-      )
-      .returning();
+      // A set may hold a question once. The replacement already being in any
+      // of the sets about to change - as another set's own question, say -
+      // would put it there twice.
+      const clashes = await tx
+        .select({ setId: aiAssessmentQuestions.questionSetId })
+        .from(aiAssessmentQuestions)
+        .where(
+          and(
+            inArray(aiAssessmentQuestions.questionSetId, setIds),
+            eq(aiAssessmentQuestions.questionId, newQuestionId),
+          ),
+        );
 
-    if (!row) {
-      throw new NotFoundException('Question not found in the requested set');
-    }
+      if (clashes.some((c) => c.setId === questionSetId)) {
+        throw new BadRequestException(
+          'Replacement question already exists in the set',
+        );
+      }
+      if (clashes.length > 0) {
+        throw new BadRequestException(
+          'Replacement question already exists in another set of this ' +
+            'assessment, and the question being replaced is common to every ' +
+            `set, so it would appear twice there (question set ids: ${[
+              ...new Set(clashes.map((c) => c.setId)),
+            ].join(', ')}). Choose a different replacement.`,
+        );
+      }
 
-    return {
-      ...row,
-      replacedQuestionId: oldQuestionId,
-      replacementQuestionId: newQuestionId,
-      replacedQuestion,
-      replacementQuestion,
-    };
+      const updated = await tx
+        .update(aiAssessmentQuestions)
+        .set({ questionId: newQuestionId, updatedAt: sql`now()` } as any)
+        .where(
+          and(
+            inArray(aiAssessmentQuestions.questionSetId, setIds),
+            eq(aiAssessmentQuestions.questionId, oldQuestionId),
+          ),
+        )
+        .returning();
+
+      const [[replacedQuestion], [replacementQuestion]] = await Promise.all([
+        tx
+          .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
+          .from(zuvyQuestions)
+          .where(eq(zuvyQuestions.id, oldQuestionId))
+          .limit(1),
+        tx
+          .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
+          .from(zuvyQuestions)
+          .where(eq(zuvyQuestions.id, newQuestionId))
+          .limit(1),
+      ]);
+
+      // The requested set's row first, so a caller reading the response as it
+      // did before - one row - still gets the row it asked about.
+      const row =
+        updated.find((r) => r.questionSetId === questionSetId) ?? updated[0];
+
+      return {
+        ...row,
+        replacedQuestionId: oldQuestionId,
+        replacementQuestionId: newQuestionId,
+        replacedQuestion,
+        replacementQuestion,
+        setsUpdated: updated.length,
+        updatedQuestionSetIds: updated.map((r) => r.questionSetId),
+      };
+    });
   }
 }

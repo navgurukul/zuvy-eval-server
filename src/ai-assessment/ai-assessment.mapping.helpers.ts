@@ -8,10 +8,7 @@ import {
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { DRIZZLE_DB } from 'src/db/constant';
-import {
-  aiAssessment,
-  madeByEarlierFlow,
-} from 'src/db/schema/ai-assessment';
+import { aiAssessment, madeByEarlierFlow } from 'src/db/schema/ai-assessment';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
@@ -491,6 +488,9 @@ export class AiAssessmentMappingHelpers {
   private async getTopicNameVariants(
     orgId: number | undefined,
     topicName: string,
+    // Inside a mapping this is its transaction, so the lookup needs no
+    // connection but the one the mapping already holds.
+    db: Pick<NodePgDatabase, 'select' | 'selectDistinct'> = this.db,
   ): Promise<string[]> {
     const variants = new Set<string>();
     const trimmed = normalizeTopicName(topicName);
@@ -499,7 +499,7 @@ export class AiAssessmentMappingHelpers {
     const scopedOrgId = orgId;
     if (!scopedOrgId || !trimmed) return [...variants];
 
-    const questionRows = await this.db
+    const questionRows = await db
       .selectDistinct({ topicName: zuvyQuestions.topicName })
       .from(zuvyQuestions)
       .where(
@@ -513,7 +513,7 @@ export class AiAssessmentMappingHelpers {
       if (name) variants.add(name);
     }
 
-    const [ownedTopic] = await this.db
+    const [ownedTopic] = await db
       .select({ name: topic.name })
       .from(topic)
       .where(
@@ -590,7 +590,11 @@ export class AiAssessmentMappingHelpers {
       const quota = perTopic[i];
       if (quota <= 0) continue;
 
-      const variants = await this.getTopicNameVariants(orgId, topicName);
+      const variants = await this.getTopicNameVariants(
+        orgId,
+        topicName,
+        freshness?.tx,
+      );
       let found: number[];
       if (!freshness) {
         found = await this.searchQuestionsForTopicVariants(

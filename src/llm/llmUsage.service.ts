@@ -12,9 +12,16 @@ export class LLMUsageService {
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase
   ) {}
 
-  async save(data: InsertLLMUsage) {
+  /**
+   * `db` is the transaction to write in, when the caller is inside one;
+   * left out, the row is written on its own.
+   */
+  async save(
+    data: InsertLLMUsage,
+    db: Pick<NodePgDatabase, 'insert'> = this.db,
+  ) {
     try {
-      await this.db.insert(llmUsage).values(data);
+      await db.insert(llmUsage).values(data);
 
       this.logger.log(
         `LLM usage saved | aiAssessmentId=${data.aiAssessmentId}, provider=${data.provider}, latency=${data.latencyMs}ms`

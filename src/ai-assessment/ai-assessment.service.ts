@@ -61,7 +61,11 @@ export class AiAssessmentService {
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
   ) {}
 
-  async saveTokenUsage(aiAssessmentId: number, response: any) {
+  async saveTokenUsage(
+    aiAssessmentId: number,
+    response: any,
+    db?: Pick<NodePgDatabase, 'insert'>,
+  ) {
     const usageData = {
       aiAssessmentId,
       provider: response?.provider ?? 'openai',
@@ -73,7 +77,7 @@ export class AiAssessmentService {
       createdAt: new Date(),
     };
 
-    await this.llmUsageService.save(usageData);
+    await this.llmUsageService.save(usageData, db);
   }
 
   /**
@@ -253,7 +257,11 @@ export class AiAssessmentService {
         .where(eq(studentAssessment.id, assignment.id));
 
       // 5. Calculate level and persist
-      const level = await this.calculateStudentLevel(scored.percentage);
+      // Read in this transaction, not beside it. Each request has a
+      // connection of its own now, and a submit that held one and waited
+      // for a second would, with a class submitting together, leave every
+      // connection held by a request waiting for another.
+      const level = await this.calculateStudentLevel(scored.percentage, tx);
 
       await tx.insert(studentLevelRelation).values({
         studentId,
@@ -502,72 +510,105 @@ export class AiAssessmentService {
     submitAssessmentDto: SubmitAssessmentDto,
   ) {
     try {
-      return await this.db.transaction(async (tx) => {
-        const { answers, aiAssessmentId } = submitAssessmentDto;
+      const { answers, aiAssessmentId } = submitAssessmentDto;
 
-        const [assessmentRow] = await this.db
-          .select({
-            status: aiAssessment.status,
-            startDatetime: aiAssessment.startDatetime,
-          })
-          .from(aiAssessment)
-          .where(
-            and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()),
-          )
-          .limit(1);
+      // Everything that only reads, and the call to the model, happen
+      // before the transaction. It used to open first and stay open through
+      // all of them: harmless on one shared connection, but each request
+      // has its own now, and one held idle for as long as a model takes to
+      // answer is one no other student can use.
+      const [assessmentRow] = await this.db
+        .select({
+          status: aiAssessment.status,
+          startDatetime: aiAssessment.startDatetime,
+          bootcampId: aiAssessment.bootcampId,
+        })
+        .from(aiAssessment)
+        .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
+        .limit(1);
 
-        if (
-          !assessmentRow ||
-          !this.isAssessmentAvailable(
-            assessmentRow.status,
-            assessmentRow.startDatetime,
-          )
-        ) {
-          throw new BadRequestException('Assessment is not yet available');
+      if (
+        !assessmentRow ||
+        !this.isAssessmentAvailable(
+          assessmentRow.status,
+          assessmentRow.startDatetime,
+        )
+      ) {
+        throw new BadRequestException('Assessment is not yet available');
+      }
+
+      const { score, totalQuestions, correctByQuestionId } =
+        await this.countScore(submitAssessmentDto);
+      const totalScore = (score / totalQuestions) * 100;
+      const level = await this.calculateStudentLevel(totalScore);
+
+      const evaluationPrompt = answerEvaluationPrompt(answers);
+      const llmResponse =
+        await this.llmService.generateCompletion(evaluationPrompt);
+      const responseText = llmResponse.text;
+
+      let rawEvaluationText: string | null = null;
+      if (!responseText) rawEvaluationText = null;
+      else if (typeof responseText === 'string')
+        rawEvaluationText = responseText;
+      else if (typeof llmResponse === 'object') {
+        rawEvaluationText =
+          llmResponse.text ??
+          llmResponse.content ??
+          llmResponse.response ??
+          llmResponse.output ??
+          JSON.stringify(llmResponse);
+      } else {
+        rawEvaluationText = String(responseText);
+      }
+
+      // Parse & validate BEFORE returning to client
+      let parsedEvaluation: any = null;
+      let parseError: string | null = null;
+
+      if (rawEvaluationText) {
+        try {
+          parsedEvaluation = parseLlmEvaluation(rawEvaluationText);
+        } catch (err) {
+          parseError = (err as Error).message;
+        }
+      } else {
+        parseError = 'Empty LLM response.';
+      }
+
+      // Correctness belongs to the server. Overwrite whatever the model
+      // implied so the results screen cannot contradict the score above.
+      if (Array.isArray(parsedEvaluation?.evaluations)) {
+        for (const item of parsedEvaluation.evaluations) {
+          item.status = correctByQuestionId.get(String(item.id))
+            ? 'correct'
+            : 'incorrect';
+        }
+      }
+
+      // What the submission stores, all of it or none of it, as before:
+      // the answers, the level, the attempt marked done, the model's usage
+      // and its evaluations. Every write goes through the transaction.
+      await this.db.transaction(async (tx) => {
+        const answeredAt = new Date().toISOString();
+        if (answers.length > 0) {
+          await tx.insert(questionStudentAnswerRelation).values(
+            answers.map((q) => ({
+              studentId,
+              questionId: q.id,
+              answer: q.selectedAnswerByStudent?.id ?? null,
+              answeredAt,
+            })),
+          );
         }
 
-        const { score, totalQuestions, correctByQuestionId } =
-          await this.countScore(submitAssessmentDto);
-        const totalScore = (score / totalQuestions) * 100;
-
-        // Prepare payloads
-        const answerPayloads = answers.map((q) => ({
-          studentId,
-          questionId: q.id,
-          answer: q.selectedAnswerByStudent?.id ?? null,
-          answeredAt: new Date().toISOString(),
-        }));
-
-        await Promise.all(
-          answerPayloads.map((payload) =>
-            tx.insert(questionStudentAnswerRelation).values(payload),
-          ),
-        );
-
-        const level = await this.calculateStudentLevel(totalScore);
-        const bootcamp = await this.db
-          .select({ bootcampId: aiAssessment.bootcampId })
-          .from(aiAssessment)
-          .where(eq(aiAssessment.id, aiAssessmentId))
-          .limit(1);
-
-        const bootcampId = bootcamp?.[0]?.bootcampId;
-
-        const levelPayload = {
+        await tx.insert(studentLevelRelation).values({
           studentId,
           levelId: level.id,
           aiAssessmentId,
-          bootcampId,
+          bootcampId: assessmentRow.bootcampId,
           assignedAt: new Date().toISOString(),
-        };
-
-        await tx.insert(studentLevelRelation).values(levelPayload);
-
-        //here evaluate the answers by the LLM.
-        // const encodedQuestionWithAsnwers = encode(answers);
-        // const evaluationPrompt = answerEvaluationPrompt(
-        //   encodedQuestionWithAsnwers,
-        // );
+        });
 
         await tx
           .update(studentAssessment)
@@ -582,70 +623,25 @@ export class AiAssessmentService {
             ),
           );
 
-        const evaluationPrompt = answerEvaluationPrompt(answers);
-        const llmResponse =
-          await this.llmService.generateCompletion(evaluationPrompt);
-        const responseText = llmResponse.text;
-        const aiUsage = await this.saveTokenUsage(aiAssessmentId, llmResponse);
-
-        let rawEvaluationText: string | null = null;
-        if (!responseText) rawEvaluationText = null;
-        else if (typeof responseText === 'string')
-          rawEvaluationText = responseText;
-        else if (typeof llmResponse === 'object') {
-          rawEvaluationText =
-            llmResponse.text ??
-            llmResponse.content ??
-            llmResponse.response ??
-            llmResponse.output ??
-            JSON.stringify(llmResponse);
-        } else {
-          rawEvaluationText = String(responseText);
-        }
-
-        // Parse & validate BEFORE returning to client
-        let parsedEvaluation: any = null;
-        let parseError: string | null = null;
-
-        if (rawEvaluationText) {
-          try {
-            parsedEvaluation = parseLlmEvaluation(rawEvaluationText);
-          } catch (err) {
-            parseError = (err as Error).message;
-          }
-        } else {
-          parseError = 'Empty LLM response.';
-        }
-
-        // Correctness belongs to the server. Overwrite whatever the model
-        // implied so the results screen cannot contradict the score above.
-        if (Array.isArray(parsedEvaluation?.evaluations)) {
-          for (const item of parsedEvaluation.evaluations) {
-            item.status = correctByQuestionId.get(String(item.id))
-              ? 'correct'
-              : 'incorrect';
-          }
-        }
-
-        // Optionally: persist parsedEvaluation to DB here if successful
-        // if (parsedEvaluation) { await db.insert(...).values({ ... }) }
+        await this.saveTokenUsage(aiAssessmentId, llmResponse, tx);
         await this.questionEvaluationService.saveEvaluations(
           parsedEvaluation,
           studentId,
           aiAssessmentId,
+          tx,
         );
-
-        return {
-          totalQuestions,
-          score: Math.round(score * 100) / 100,
-          level: level.grade,
-          performance: level.meaning,
-          hardship: level.hardship,
-          evaluation: parsedEvaluation ?? null,
-          rawEvaluationText: parsedEvaluation ? null : rawEvaluationText,
-          parseError,
-        };
       });
+
+      return {
+        totalQuestions,
+        score: Math.round(score * 100) / 100,
+        level: level.grade,
+        performance: level.meaning,
+        hardship: level.hardship,
+        evaluation: parsedEvaluation ?? null,
+        rawEvaluationText: parsedEvaluation ? null : rawEvaluationText,
+        parseError,
+      };
     } catch (error) {
       this.logger.error(
         'Error submitting LLM assessment:',
@@ -671,8 +667,11 @@ export class AiAssessmentService {
    * resolveLevelBand walks the bands as a continuous ladder instead, so every
    * score lands somewhere and the answer does not depend on row order.
    */
-  private async calculateStudentLevel(score: number) {
-    const allLevels = await this.db.select().from(levels);
+  private async calculateStudentLevel(
+    score: number,
+    db: Pick<NodePgDatabase, 'select'> = this.db,
+  ) {
+    const allLevels = await db.select().from(levels);
 
     const level = resolveLevelBand(allLevels, score);
     if (level) return level;

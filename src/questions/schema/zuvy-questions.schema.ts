@@ -39,6 +39,9 @@ export const zuvyQuestions = main.table('zuvy_questions', {
   // Per-question conceptual level band: A+ / A (most advanced) ... E (most basic).
   levelId: varchar('level_id', { length: 8 }),
 
+  /** The "Generate with AI" request that produced this question, if one did. */
+  generationRequestId: integer('generation_request_id'),
+
   createdAt: timestamp('created_at', {
     withTimezone: true,
     mode: 'string',

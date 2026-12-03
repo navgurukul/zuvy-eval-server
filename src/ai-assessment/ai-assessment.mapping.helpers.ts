@@ -6,9 +6,12 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { DRIZZLE_DB } from 'src/db/constant';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import {
+  aiAssessment,
+  madeByEarlierFlow,
+} from 'src/db/schema/ai-assessment';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
@@ -42,6 +45,80 @@ export const SET_DEFINITIONS = [
   { setIndex: 6, label: 'SET_A_PLUS', levelCode: 'A+', questionLevelId: 'A+' },
 ] as const;
 
+/**
+ * How many candidates mapping looks at, per topic, for each one it keeps.
+ *
+ * Mapping used to keep exactly the closest matches to the assessment. Two
+ * assessments on the same topic have nearly the same query, so they got nearly
+ * the same questions, and students met questions in one assessment that they
+ * had already answered in an earlier one. Looking further down the list gives
+ * mapping questions that no other assessment uses to choose from. Every
+ * candidate still comes from the assessment's own topics.
+ */
+export const FRESHNESS_OVERFETCH = 3;
+
+/** An upper bound on one topic's search, however large the assessment. */
+const MAX_CANDIDATES_PER_TOPIC = 2000;
+
+/** First key of the advisory lock taken while mapping; the bootcamp is the second. */
+const MAPPING_LOCK_NAMESPACE = 7301;
+
+/** Where a question is already used, besides the assessment being mapped. */
+export type QuestionUse = 'this-bootcamp' | 'other-bootcamp';
+
+/**
+ * Orders question ids freshest first: questions no other assessment uses, then
+ * ones used only in other bootcamps' assessments, then ones another assessment
+ * in this bootcamp uses - which its students may already have answered.
+ *
+ * Stable, so within each group the search's own order - closest match first -
+ * is kept. Nothing is dropped: a question that has been used is still chosen
+ * when the topic has nothing fresher.
+ */
+export function rankFreshFirst(
+  ids: number[],
+  use: ReadonlyMap<number, QuestionUse>,
+): number[] {
+  const rank = (id: number) => {
+    const u = use.get(id);
+    if (u === 'this-bootcamp') return 2;
+    if (u === 'other-bootcamp') return 1;
+    return 0;
+  };
+  return ids
+    .map((id, index) => ({ id, index, rank: rank(id) }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((c) => c.id);
+}
+
+/**
+ * Takes one id from each list in turn.
+ *
+ * The sets are filled from the front of the mapped list - the common questions
+ * are its first 40%, and each level takes the earliest questions of the
+ * difficulties it needs. That list used to be every question of the first
+ * topic, then every question of the second, so the common questions and most
+ * of each set came from the first topic or two. Taking topics in turn makes
+ * every part of the list cover all of them.
+ */
+export function interleave(lists: number[][]): number[] {
+  const out: number[] = [];
+  const longest = lists.reduce((max, l) => Math.max(max, l.length), 0);
+  for (let i = 0; i < longest; i++) {
+    for (const list of lists) {
+      if (i < list.length) out.push(list[i]);
+    }
+  }
+  return out;
+}
+
+/** What mapping needs to prefer questions no other assessment uses. */
+export type FreshnessScope = {
+  tx: Tx;
+  aiAssessmentId: number;
+  bootcampId: number | null;
+};
+
 @Injectable()
 export class AiAssessmentMappingHelpers {
   private readonly logger = new Logger(AiAssessmentMappingHelpers.name);
@@ -65,7 +142,9 @@ export class AiAssessmentMappingHelpers {
     const [assessment] = await tx
       .select()
       .from(aiAssessment)
-      .where(eq(aiAssessment.id, aiAssessmentId))
+      // The redesign builds its own sets; mapping one of its assessments
+      // here would replace them, live or not.
+      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
       .limit(1);
 
     if (!assessment) {
@@ -114,7 +193,14 @@ export class AiAssessmentMappingHelpers {
     const [first] = await tx
       .select({ id: aiAssessment.id })
       .from(aiAssessment)
-      .where(eq(aiAssessment.bootcampId, assessment.bootcampId))
+      // First among this flow's own: an assessment of the redesign made
+      // earlier in the bootcamp does not take the place.
+      .where(
+        and(
+          eq(aiAssessment.bootcampId, assessment.bootcampId),
+          madeByEarlierFlow(),
+        ),
+      )
       .orderBy(aiAssessment.id)
       .limit(1);
     return first?.id === assessment.id;
@@ -277,12 +363,18 @@ export class AiAssessmentMappingHelpers {
     return this.topicIndexReady;
   }
 
-  /** Search QUESTIONS collection evenly across topic names (no domain filter). */
+  /**
+   * Search QUESTIONS collection evenly across topic names (no domain filter).
+   *
+   * With `freshness`, each topic's candidates are ranked freshest first (see
+   * rankFreshFirst) before its share is taken.
+   */
   async searchTopicScoped(
     queryVector: number[],
     topicNames: string[],
     neededTotal: number,
     orgId?: number,
+    freshness?: FreshnessScope,
   ): Promise<number[]> {
     await this.ensureTopicFilterIndex();
     return this.searchEvenlyByTopics(
@@ -291,7 +383,109 @@ export class AiAssessmentMappingHelpers {
       neededTotal,
       {},
       orgId,
+      freshness,
     );
+  }
+
+  // ─── Question reuse across assessments ─────────────────────────────
+
+  /**
+   * Makes mappings in one bootcamp take turns.
+   *
+   * Mapping avoids the questions other assessments use by reading their sets.
+   * Two assessments in one bootcamp mapped at the same moment would each read
+   * the other's sets before either was saved, and could both take the same
+   * fresh questions. The lock makes the second wait until the first commits;
+   * it is a transaction lock, so it is released however the first one ends.
+   * Mappings in different bootcamps do not wait for each other.
+   */
+  async lockBootcampForMapping(tx: Tx, bootcampId: number | null) {
+    if (bootcampId == null) return;
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(${MAPPING_LOCK_NAMESPACE}::int4, ${bootcampId}::int4)`,
+    );
+  }
+
+  /**
+   * Which of these questions another assessment already uses, and whether
+   * that assessment is in this bootcamp. The assessment being mapped is left
+   * out, so remapping it does not count its own questions against it.
+   *
+   * Every assessment counts, published or not: a draft that uses a question
+   * now will show it to students once it is published.
+   */
+  async findQuestionUse(
+    tx: Tx,
+    questionIds: number[],
+    aiAssessmentId: number,
+    bootcampId: number | null,
+  ): Promise<Map<number, QuestionUse>> {
+    const use = new Map<number, QuestionUse>();
+    const ids = [...new Set(questionIds)];
+    if (ids.length === 0) return use;
+
+    const rows = await tx
+      .selectDistinct({
+        questionId: aiAssessmentQuestions.questionId,
+        bootcampId: aiAssessment.bootcampId,
+      })
+      .from(aiAssessmentQuestions)
+      .innerJoin(
+        aiAssessmentQuestionSets,
+        eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+      )
+      .innerJoin(
+        aiAssessment,
+        eq(aiAssessment.id, aiAssessmentQuestionSets.aiAssessmentId),
+      )
+      .where(
+        and(
+          inArray(aiAssessmentQuestions.questionId, ids),
+          ne(aiAssessmentQuestionSets.aiAssessmentId, aiAssessmentId),
+        ),
+      );
+
+    for (const row of rows) {
+      if (bootcampId != null && row.bootcampId === bootcampId) {
+        use.set(row.questionId, 'this-bootcamp');
+      } else if (!use.has(row.questionId)) {
+        use.set(row.questionId, 'other-bootcamp');
+      }
+    }
+    return use;
+  }
+
+  /**
+   * How many of the questions just mapped into this assessment other
+   * assessments also use - for the response, so the instructor can see when
+   * the bank has run short and more questions need generating.
+   */
+  async summarizeQuestionReuse(
+    tx: Tx,
+    aiAssessmentId: number,
+    bootcampId: number | null,
+  ) {
+    const rows = await tx
+      .selectDistinct({ questionId: aiAssessmentQuestions.questionId })
+      .from(aiAssessmentQuestions)
+      .innerJoin(
+        aiAssessmentQuestionSets,
+        eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+      )
+      .where(eq(aiAssessmentQuestionSets.aiAssessmentId, aiAssessmentId));
+    const ids = rows.map((r) => r.questionId);
+    const use = await this.findQuestionUse(tx, ids, aiAssessmentId, bootcampId);
+    let alreadyInThisBootcamp = 0;
+    let alreadyInOtherBootcamps = 0;
+    for (const u of use.values()) {
+      if (u === 'this-bootcamp') alreadyInThisBootcamp += 1;
+      else alreadyInOtherBootcamps += 1;
+    }
+    return {
+      distinctQuestions: ids.length,
+      alreadyInThisBootcamp,
+      alreadyInOtherBootcamps,
+    };
   }
 
   private async getTopicNameVariants(
@@ -360,14 +554,36 @@ export class AiAssessmentMappingHelpers {
     totalNeeded: number,
     baseFilter: Record<string, any>,
     orgId?: number,
+    freshness?: FreshnessScope,
   ): Promise<number[]> {
     const topics = this.normalizeNames(topicNames);
     if (topics.length === 0 || totalNeeded <= 0) return [];
 
+    // Where each candidate looked at so far is already used.
+    const use = new Map<number, QuestionUse>();
+    const noteUse = async (ids: number[]) => {
+      if (!freshness) return;
+      const found = await this.findQuestionUse(
+        freshness.tx,
+        ids,
+        freshness.aiAssessmentId,
+        freshness.bootcampId,
+      );
+      for (const [id, u] of found) use.set(id, u);
+    };
+    const rank = (ids: number[]) =>
+      freshness ? rankFreshFirst(ids, use) : ids;
+
     const perTopic = this.allocateEvenly(totalNeeded, topics.length);
     const seen = new Set<number>();
-    const result: number[] = [];
-    const deficits: Array<{ variants: string[]; missing: number }> = [];
+    // Each topic's share, and the candidates it found beyond that share.
+    const shares: number[][] = [];
+    const spares: number[][] = [];
+    const deficits: Array<{
+      share: number[];
+      variants: string[];
+      missing: number;
+    }> = [];
 
     for (let i = 0; i < topics.length; i++) {
       const topicName = topics[i];
@@ -375,22 +591,57 @@ export class AiAssessmentMappingHelpers {
       if (quota <= 0) continue;
 
       const variants = await this.getTopicNameVariants(orgId, topicName);
-      const ids = await this.searchQuestionsForTopicVariants(
-        queryVector,
-        variants,
-        quota,
-        baseFilter,
-        seen,
-      );
-      result.push(...ids);
+      let found: number[];
+      if (!freshness) {
+        found = await this.searchQuestionsForTopicVariants(
+          queryVector,
+          variants,
+          quota,
+          baseFilter,
+          seen,
+        );
+      } else {
+        // Look three times further than the share. If this bootcamp already
+        // uses too many of those, keep doubling - up to a bound - so a later
+        // assessment gets questions its students have not seen whenever the
+        // bank has them, however far down the list they sit. Every candidate
+        // is still from this topic.
+        found = [];
+        let limit = Math.max(
+          quota,
+          Math.min(quota * FRESHNESS_OVERFETCH, MAX_CANDIDATES_PER_TOPIC),
+        );
+        for (;;) {
+          const batch = await this.searchQuestionsForTopicVariants(
+            queryVector,
+            variants,
+            limit,
+            baseFilter,
+            seen,
+          );
+          await noteUse(batch);
+          found.push(...batch);
+          const notUsedHere = found.filter(
+            (id) => use.get(id) !== 'this-bootcamp',
+          ).length;
+          if (notUsedHere >= quota) break;
+          // Fewer results than asked for: the topic has no more questions.
+          if (batch.length === 0 || found.length < limit) break;
+          if (limit >= MAX_CANDIDATES_PER_TOPIC) break;
+          limit = Math.min(limit * 2, MAX_CANDIDATES_PER_TOPIC);
+        }
+      }
+      const ranked = rank(found);
+      const share = ranked.slice(0, quota);
+      shares.push(share);
+      spares.push(ranked.slice(quota));
 
-      if (ids.length < quota) {
-        deficits.push({ variants, missing: quota - ids.length });
+      if (share.length < quota) {
+        deficits.push({ share, variants, missing: quota - share.length });
       }
     }
 
     for (const deficit of deficits) {
-      if (result.length >= totalNeeded) break;
       const extra = await this.searchQuestionsForTopicVariants(
         queryVector,
         deficit.variants,
@@ -398,13 +649,13 @@ export class AiAssessmentMappingHelpers {
         baseFilter,
         seen,
       );
-      for (const id of extra) {
-        if (result.length >= totalNeeded) break;
-        result.push(id);
-      }
+      await noteUse(extra);
+      deficit.share.push(...rank(extra).slice(0, deficit.missing));
     }
 
-    return result.slice(0, totalNeeded);
+    // A topic short of its share is made up from the others' spares, so a
+    // thin topic does not leave the assessment short when others have plenty.
+    return [...interleave(shares), ...interleave(spares)].slice(0, totalNeeded);
   }
 
   private allocateEvenly(total: number, buckets: number): number[] {
@@ -569,6 +820,14 @@ export class AiAssessmentMappingHelpers {
       await tx.insert(aiAssessmentQuestions).values(commonRows);
     }
 
+    // Every level used to choose its "unique" questions from the same pool
+    // without knowing what the levels before it had taken, so neighbouring
+    // levels - which want the same difficulties - often ended up with mostly
+    // the same questions. Each level now sees which questions the earlier
+    // levels hold and takes those only when its difficulty has nothing else
+    // left.
+    const timesUsed = new Map<number, number>();
+    const takenByEarlierSets = new Set<number>();
     for (const def of SET_DEFINITIONS) {
       const setId = setIdByIndex.get(def.setIndex)!;
       const chosen = this.selectUniqueForSet(
@@ -576,11 +835,23 @@ export class AiAssessmentMappingHelpers {
         def.questionLevelId,
         def.levelCode,
         uniquePerSet,
+        takenByEarlierSets,
       );
       if (chosen.length < uniquePerSet) {
         this.logger.warn(
           `Not enough unique questions for set=${def.levelCode} (assessment=${aiAssessmentId}); need=${uniquePerSet}, got=${chosen.length}`,
         );
+      }
+      const reused = chosen.filter((id) => takenByEarlierSets.has(id)).length;
+      if (reused > 0) {
+        this.logger.warn(
+          `set=${def.levelCode} (assessment=${aiAssessmentId}) shares ${reused} of its ${chosen.length} unique questions with an earlier level: ` +
+            `the bank has too few questions of the difficulties this level needs`,
+        );
+      }
+      for (const id of chosen) {
+        takenByEarlierSets.add(id);
+        timesUsed.set(id, (timesUsed.get(id) ?? 0) + 1);
       }
 
       if (chosen.length > 0) {
@@ -602,6 +873,8 @@ export class AiAssessmentMappingHelpers {
       totalQuestionsPerSet: totalQuestions,
       commonPerSet,
       uniquePerSet,
+      /** Questions that are "unique" to more than one level's set. */
+      sharedBetweenLevels: [...timesUsed.values()].filter((n) => n > 1).length,
     };
   }
 
@@ -615,6 +888,8 @@ export class AiAssessmentMappingHelpers {
     targetLevelId: string,
     setLevelCode: string,
     uniquePerSet: number,
+    /** Questions another level's set already holds; preferred last. */
+    takenByOtherSets: ReadonlySet<number> = new Set<number>(),
   ) {
     const quotas = this.getDifficultyQuotasForSet(setLevelCode, uniquePerSet);
     const byDifficulty: Record<'easy' | 'medium' | 'hard', typeof candidates> =
@@ -639,9 +914,24 @@ export class AiAssessmentMappingHelpers {
       return a.index - b.index;
     };
 
+    // Within one difficulty, a question no other level holds comes before one
+    // that another level already has. Difficulty still decides first: a set
+    // reuses another level's question of the right difficulty before it takes
+    // a fresh one of the wrong difficulty, because a hard set filled with easy
+    // questions for the sake of variety measures the wrong thing.
+    const sortFreshThenLevelThenIndex = (
+      a: { id: number; levelId: string | null; index: number },
+      b: { id: number; levelId: string | null; index: number },
+    ) => {
+      const aTaken = takenByOtherSets.has(a.id) ? 1 : 0;
+      const bTaken = takenByOtherSets.has(b.id) ? 1 : 0;
+      if (aTaken !== bTaken) return aTaken - bTaken;
+      return sortByLevelThenIndex(a, b);
+    };
+
     (Object.keys(byDifficulty) as Array<'easy' | 'medium' | 'hard'>).forEach(
       (key) => {
-        byDifficulty[key].sort(sortByLevelThenIndex);
+        byDifficulty[key].sort(sortFreshThenLevelThenIndex);
       },
     );
 
@@ -674,7 +964,7 @@ export class AiAssessmentMappingHelpers {
           : 0;
         if (aDifficultyScore !== bDifficultyScore)
           return bDifficultyScore - aDifficultyScore;
-        return sortByLevelThenIndex(a, b);
+        return sortFreshThenLevelThenIndex(a, b);
       });
       for (const c of fallbackRanked) {
         if (chosenIds.length >= uniquePerSet) break;

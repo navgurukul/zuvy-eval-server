@@ -36,6 +36,7 @@ import {
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { resolveOrgId } from 'src/auth/resolve-org-id';
+import { StaffGuard } from 'src/auth/staff.guard';
 import {
   createAiAssessmentBootcamp,
   mapQuestionsExample,
@@ -90,6 +91,7 @@ export class AiAssessmentController {
     private readonly questionExplanationService: QuestionExplanationService,
   ) {}
 
+  @UseGuards(StaffGuard)
   @Post()
   @ApiOperation({ summary: 'Create a new AI assessment' })
   @ApiBody({
@@ -387,6 +389,7 @@ export class AiAssessmentController {
     }
   }
 
+  @UseGuards(StaffGuard)
   @Get(':id/question-sets')
   @ApiOperation({
     summary:
@@ -462,6 +465,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/draft')
   @ApiOperation({
     summary:
@@ -478,6 +482,7 @@ export class AiAssessmentController {
     return this.aiAssessmentCrudService.draftAssessment(aiAssessmentId);
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/schedule')
   @ApiOperation({
     summary:
@@ -519,6 +524,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/publish')
   @ApiOperation({
     summary:
@@ -557,6 +563,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post('map-questions')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -609,6 +616,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/map-questions')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -644,6 +652,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post('admin/create-qdrant-indexes')
   @ApiOperation({
     summary:

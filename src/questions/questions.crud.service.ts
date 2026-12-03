@@ -1,13 +1,32 @@
 import {
   BadRequestException,
   Injectable,
+  Logger,
   NotFoundException,
   Inject,
 } from '@nestjs/common';
 import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { and, desc, eq, ne, notInArray, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  notExists,
+  notInArray,
+  sql,
+} from 'drizzle-orm';
+import { fail } from 'src/adaptive-assessment/errors';
+import { aiAssessment } from 'src/db/schema/ai-assessment';
+import { questionGenerationRequests } from 'src/db/schema/generationRequest';
+import { zuvyBootcampsRO } from 'src/db/schema/zuvy-readonly.schema';
+import { shownTo } from './generation-requests.service';
+import { studentAnswers } from 'src/db/schema/studentAnswer';
+import { VectorService } from 'src/vector/vector.service';
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
+import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.question-set.schema';
 import {
   questionIndexOutbox,
   zuvyQuestions,
@@ -16,9 +35,35 @@ import { CreateQuestionDto } from './dto/create-question.dto';
 import { UpdateQuestionDto } from './dto/update-question.dto';
 import { topicNameEquals, normalizeTopicName } from 'src/topic/topic-name.util';
 
+/** The vector collection questions are indexed in. */
+const QUESTIONS_COLLECTION = 'QUESTIONS';
+
+/** The most questions one bulk delete may name. */
+export const MAX_BULK_DELETE = 100;
+
+/**
+ * An assessment that holds a question. One of another organization is
+ * counted but not named: earlier assessments could take questions from any
+ * org's bank, and whose they are is not this org's to see.
+ */
+type UsedIn = { id: number | null; title: string };
+
+const ELSEWHERE: UsedIn = {
+  id: null,
+  title: 'An assessment in another organization',
+};
+
+/** Where one question is used: how many assessments, and those to name. */
+type Usage = { count: number; assessments: UsedIn[] };
+
 @Injectable()
 export class QuestionsCrudService {
-  constructor(@Inject(DRIZZLE_DB) private readonly db: NodePgDatabase) {}
+  private readonly logger = new Logger(QuestionsCrudService.name);
+
+  constructor(
+    @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
+    private readonly vectorService: VectorService,
+  ) {}
 
   async create(orgId: number, dto: CreateQuestionDto) {
     if (!orgId) {
@@ -73,6 +118,8 @@ export class QuestionsCrudService {
     limit?: number | string;
     difficulty?: string;
     topicName?: string;
+    /** The caller, for marking the questions of their latest generation. */
+    userId?: number;
   }): Promise<{
     data: unknown[];
     page: number;
@@ -109,7 +156,11 @@ export class QuestionsCrudService {
 
     const conditions = [
       eq(zuvyQuestions.orgId, orgId),
-      difficulty ? eq(zuvyQuestions.difficulty, difficulty) : undefined,
+      // As the topic counts read it: "Easy" and " easy" are easy. Compared
+      // exactly, a question stored that way was counted and never listed.
+      difficulty
+        ? sql`LOWER(TRIM(${zuvyQuestions.difficulty})) = ${difficulty.toLowerCase()}`
+        : undefined,
       topicName
         ? topicNameEquals(zuvyQuestions.topicName, topicName)
         : undefined,
@@ -125,13 +176,29 @@ export class QuestionsCrudService {
     const total = Number(count ?? 0);
     const totalPages = Math.max(1, Math.ceil(total / safeLimit));
 
-    const data = await this.db
+    const rows = await this.db
       .select()
       .from(zuvyQuestions)
       .where(whereClause as any)
       .orderBy(desc(zuvyQuestions.createdAt))
       .limit(safeLimit)
       .offset(offset);
+
+    const ids = rows.map((row) => row.id);
+    const [usedIn, answered, newest] = await Promise.all([
+      this.usedIn(orgId, ids),
+      this.answered(ids),
+      this.latestGenerationOf(orgId, params.userId),
+    ]);
+    const data = rows.map((row) => {
+      const usage = usedIn.get(row.id)?.count ?? 0;
+      return {
+        ...row,
+        usage,
+        isNew: newest !== null && row.generationRequestId === newest,
+        canDelete: usage === 0 && !answered.has(row.id),
+      };
+    });
 
     return {
       data,
@@ -250,16 +317,252 @@ export class QuestionsCrudService {
       throw new BadRequestException('id must be a positive integer');
     }
 
-    const [row] = await this.db
-      .delete(zuvyQuestions)
-      .where(and(eq(zuvyQuestions.id, id), eq(zuvyQuestions.orgId, orgId)))
-      .returning({ id: zuvyQuestions.id });
+    const { deleted, notDeleted } = await this.removeMany(orgId, [id]);
+    if (deleted.length > 0) return { id };
 
-    if (!row) {
+    const [blocked] = notDeleted;
+    if (!blocked) {
       throw new NotFoundException('Question not found');
     }
+    throw fail(
+      409,
+      'QUESTION_IN_USE',
+      blocked.reason === 'in_assessment'
+        ? `This question is used in ${blocked.usedIn.map((a) => a.title).join(', ')}. Remove it from the assessment before deleting it.`
+        : 'Students have answered this question, so it is kept with their results.',
+      { reason: blocked.reason, usedIn: blocked.usedIn },
+    );
+  }
 
-    return row;
+  /**
+   * Deletes the questions that nothing depends on, and reports the rest.
+   *
+   * A question stays when a set of an assessment holds it, or when a student
+   * has answered it. Deleting the row would take it out of the sets and
+   * remove the students' answers with it - the database cascades both - so
+   * the delete itself carries the two conditions: a question that gained a
+   * use a moment ago is still not deleted.
+   *
+   * An assessment that was itself deleted does not hold a question back,
+   * but an answer given in one still does: no recorded answer is ever
+   * removed by deleting a question.
+   */
+  async removeMany(
+    orgId: number,
+    ids: number[],
+  ): Promise<{
+    deleted: number[];
+    notDeleted: Array<{
+      id: number;
+      question: string;
+      reason: 'in_assessment' | 'has_student_answers';
+      usedIn: UsedIn[];
+    }>;
+    notFound: number[];
+  }> {
+    if (!orgId) {
+      throw new BadRequestException('orgId is required');
+    }
+    if (
+      !Array.isArray(ids) ||
+      ids.length === 0 ||
+      ids.some((id) => !Number.isInteger(id) || id <= 0)
+    ) {
+      throw fail(
+        400,
+        'VALIDATION_FAILED',
+        'ids must be a non-empty array of positive integers',
+        { fields: ['ids'] },
+      );
+    }
+    const wanted = [...new Set(ids)];
+    if (wanted.length > MAX_BULK_DELETE) {
+      throw fail(
+        400,
+        'VALIDATION_FAILED',
+        `At most ${MAX_BULK_DELETE} questions can be deleted at once`,
+        { fields: ['ids'] },
+      );
+    }
+
+    const removed = await this.db
+      .delete(zuvyQuestions)
+      .where(
+        and(
+          eq(zuvyQuestions.orgId, orgId),
+          inArray(zuvyQuestions.id, wanted),
+          notExists(
+            this.db
+              .select({ one: sql`1` })
+              .from(aiAssessmentQuestions)
+              .innerJoin(
+                aiAssessmentQuestionSets,
+                eq(
+                  aiAssessmentQuestionSets.id,
+                  aiAssessmentQuestions.questionSetId,
+                ),
+              )
+              .innerJoin(
+                aiAssessment,
+                eq(aiAssessment.id, aiAssessmentQuestionSets.aiAssessmentId),
+              )
+              .where(
+                and(
+                  eq(aiAssessmentQuestions.questionId, zuvyQuestions.id),
+                  isNull(aiAssessment.deletedAt),
+                ),
+              ),
+          ),
+          notExists(
+            this.db
+              .select({ one: sql`1` })
+              .from(studentAnswers)
+              .where(eq(studentAnswers.questionId, zuvyQuestions.id)),
+          ),
+        ),
+      )
+      .returning({ id: zuvyQuestions.id });
+    const deleted = removed.map((row) => row.id);
+
+    // What is left of the org's own questions was held back; anything else
+    // asked for is not this org's to know about.
+    const left = wanted.filter((id) => !deleted.includes(id));
+    const kept = left.length
+      ? await this.db
+          .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
+          .from(zuvyQuestions)
+          .where(
+            and(
+              eq(zuvyQuestions.orgId, orgId),
+              inArray(zuvyQuestions.id, left),
+            ),
+          )
+      : [];
+    const usedIn = await this.usedIn(
+      orgId,
+      kept.map((row) => row.id),
+    );
+
+    await this.removeVectors(deleted);
+
+    return {
+      deleted,
+      notDeleted: kept.map((row) => {
+        const assessments = usedIn.get(row.id)?.assessments ?? [];
+        return {
+          id: row.id,
+          question: row.question,
+          reason:
+            assessments.length > 0 ? 'in_assessment' : 'has_student_answers',
+          usedIn: assessments,
+        };
+      }),
+      notFound: left.filter((id) => !kept.some((row) => row.id === id)),
+    };
+  }
+
+  /**
+   * Takes deleted questions out of the search index.
+   *
+   * The rows are already gone, so a failure here is logged and not raised:
+   * a vector with no question behind it is found by a search and then
+   * dropped when its row is looked up, which is untidy but not wrong.
+   */
+  private async removeVectors(ids: number[]) {
+    if (ids.length === 0) return;
+    try {
+      await this.vectorService.delete(QUESTIONS_COLLECTION, ids.map(String));
+    } catch (error) {
+      this.logger.warn(
+        `Deleted question(s) ${ids.join(', ')} but could not remove them from the search index: ` +
+          (error instanceof Error ? error.message : String(error)),
+      );
+    }
+  }
+
+  /**
+   * The assessments, not deleted, whose sets hold each question. A common
+   * question sits in every set of its assessment, and is used once.
+   */
+  private async usedIn(
+    orgId: number,
+    ids: number[],
+  ): Promise<Map<number, Usage>> {
+    const out = new Map<number, Usage>();
+    if (ids.length === 0) return out;
+
+    const rows = await this.db
+      .select({
+        questionId: aiAssessmentQuestions.questionId,
+        id: aiAssessment.id,
+        title: aiAssessment.title,
+        orgId: zuvyBootcampsRO.organizationId,
+      })
+      .from(aiAssessmentQuestions)
+      .innerJoin(
+        aiAssessmentQuestionSets,
+        eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+      )
+      .innerJoin(
+        aiAssessment,
+        eq(aiAssessment.id, aiAssessmentQuestionSets.aiAssessmentId),
+      )
+      .leftJoin(
+        zuvyBootcampsRO,
+        eq(zuvyBootcampsRO.id, aiAssessment.bootcampId),
+      )
+      .where(
+        and(
+          inArray(aiAssessmentQuestions.questionId, ids),
+          isNull(aiAssessment.deletedAt),
+        ),
+      );
+
+    const counted = new Map<number, Set<number>>();
+    for (const row of rows) {
+      if (!counted.has(row.questionId)) counted.set(row.questionId, new Set());
+      const seen = counted.get(row.questionId)!;
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+
+      const usage = out.get(row.questionId) ?? { count: 0, assessments: [] };
+      usage.count += 1;
+      if (row.orgId === orgId) {
+        usage.assessments.push({ id: row.id, title: row.title });
+      } else if (!usage.assessments.includes(ELSEWHERE)) {
+        usage.assessments.push(ELSEWHERE);
+      }
+      out.set(row.questionId, usage);
+    }
+    return out;
+  }
+
+  /** Which of these questions a student has answered. */
+  private async answered(ids: number[]): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const rows = await this.db
+      .selectDistinct({ questionId: studentAnswers.questionId })
+      .from(studentAnswers)
+      .where(inArray(studentAnswers.questionId, ids));
+    return new Set(rows.map((row) => row.questionId));
+  }
+
+  /**
+   * The generation request whose questions are marked New for this caller:
+   * the one the badge shows.
+   */
+  private async latestGenerationOf(
+    orgId: number,
+    userId: number | undefined,
+  ): Promise<number | null> {
+    if (!userId) return null;
+    const [latest] = await this.db
+      .select({ id: questionGenerationRequests.id })
+      .from(questionGenerationRequests)
+      .where(shownTo(orgId, userId))
+      .orderBy(desc(questionGenerationRequests.id))
+      .limit(1);
+    return latest?.id ?? null;
   }
 
   async findReplacements(params: {
@@ -343,7 +646,11 @@ export class QuestionsCrudService {
     oldQuestionId: number,
     questionSetId: number,
     newQuestionId: number,
+    orgId: number,
   ) {
+    if (!orgId) {
+      throw new BadRequestException('orgId is required');
+    }
     if (!Number.isInteger(oldQuestionId) || oldQuestionId <= 0) {
       throw new BadRequestException('oldQuestionId must be a positive integer');
     }
@@ -356,58 +663,160 @@ export class QuestionsCrudService {
       throw new BadRequestException('questionSetId must be a positive integer');
     }
 
-    // Ensure replacement isn't already present in the set (unique constraint)
-    const existing = await this.db
-      .select()
-      .from(aiAssessmentQuestions)
-      .where(
-        and(
-          eq(aiAssessmentQuestions.questionSetId, questionSetId),
-          eq(aiAssessmentQuestions.questionId, newQuestionId),
-        ),
-      )
-      .limit(1);
+    // One transaction, so the sets of an assessment can never be left half
+    // replaced: either every set that held the question changes, or none does.
+    return this.db.transaction(async (tx) => {
+      const [target] = await tx
+        .select({
+          isCommon: aiAssessmentQuestions.isCommon,
+          aiAssessmentId: aiAssessmentQuestionSets.aiAssessmentId,
+          orgId: zuvyBootcampsRO.organizationId,
+          wizardStep: aiAssessment.wizardStep,
+        })
+        .from(aiAssessmentQuestions)
+        .innerJoin(
+          aiAssessmentQuestionSets,
+          eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+        )
+        .innerJoin(
+          aiAssessment,
+          eq(aiAssessment.id, aiAssessmentQuestionSets.aiAssessmentId),
+        )
+        .innerJoin(
+          zuvyBootcampsRO,
+          eq(zuvyBootcampsRO.id, aiAssessment.bootcampId),
+        )
+        .where(
+          and(
+            eq(aiAssessmentQuestions.questionSetId, questionSetId),
+            eq(aiAssessmentQuestions.questionId, oldQuestionId),
+          ),
+        )
+        .limit(1);
 
-    if (existing.length > 0) {
-      throw new BadRequestException(
-        'Replacement question already exists in the set',
-      );
-    }
+      // A set of another org is not found, exactly as one that does not
+      // exist is not: this route took any set's id from any staff member.
+      if (!target || target.orgId !== orgId) {
+        throw new NotFoundException('Question not found in the requested set');
+      }
+      // The redesigned wizard builds every set to its table's mix and locks
+      // them once live. Swapping one question here would undo both.
+      if (target.wizardStep !== null) {
+        throw fail(
+          409,
+          'REPLACE_NOT_SUPPORTED',
+          'The questions of this assessment are chosen when its pool is built. Change its table and build the pool again.',
+        );
+      }
 
-    const [[replacedQuestion], [replacementQuestion]] = await Promise.all([
-      this.db
+      // Which sets change.
+      //
+      // A common question sits in every set of the assessment, so it is the
+      // same question for every student whatever their level. Replacing it in
+      // the one set an instructor happened to be looking at - which is all
+      // this used to do - left the old question in the other five, and
+      // students at those levels went on seeing a question the instructor
+      // believed was gone. A question that is not common belongs to one set
+      // only, and only that set changes.
+      let setIds = [questionSetId];
+      if (target.isCommon) {
+        const holding = await tx
+          .select({ setId: aiAssessmentQuestions.questionSetId })
+          .from(aiAssessmentQuestions)
+          .innerJoin(
+            aiAssessmentQuestionSets,
+            eq(
+              aiAssessmentQuestionSets.id,
+              aiAssessmentQuestions.questionSetId,
+            ),
+          )
+          .where(
+            and(
+              eq(
+                aiAssessmentQuestionSets.aiAssessmentId,
+                target.aiAssessmentId,
+              ),
+              eq(aiAssessmentQuestions.questionId, oldQuestionId),
+              eq(aiAssessmentQuestions.isCommon, true),
+            ),
+          );
+        setIds = [...new Set([questionSetId, ...holding.map((h) => h.setId)])];
+      }
+
+      // A set may hold a question once. The replacement already being in any
+      // of the sets about to change - as another set's own question, say -
+      // would put it there twice.
+      const clashes = await tx
+        .select({ setId: aiAssessmentQuestions.questionSetId })
+        .from(aiAssessmentQuestions)
+        .where(
+          and(
+            inArray(aiAssessmentQuestions.questionSetId, setIds),
+            eq(aiAssessmentQuestions.questionId, newQuestionId),
+          ),
+        );
+
+      if (clashes.some((c) => c.setId === questionSetId)) {
+        throw new BadRequestException(
+          'Replacement question already exists in the set',
+        );
+      }
+      if (clashes.length > 0) {
+        throw new BadRequestException(
+          'Replacement question already exists in another set of this ' +
+            'assessment, and the question being replaced is common to every ' +
+            `set, so it would appear twice there (question set ids: ${[
+              ...new Set(clashes.map((c) => c.setId)),
+            ].join(', ')}). Choose a different replacement.`,
+        );
+      }
+
+      // The replacement must be the org's own question too.
+      const [replacementQuestion] = await tx
+        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
+        .from(zuvyQuestions)
+        .where(
+          and(
+            eq(zuvyQuestions.id, newQuestionId),
+            eq(zuvyQuestions.orgId, orgId),
+          ),
+        )
+        .limit(1);
+      if (!replacementQuestion) {
+        throw new NotFoundException('Replacement question not found');
+      }
+
+      const updated = await tx
+        .update(aiAssessmentQuestions)
+        .set({ questionId: newQuestionId, updatedAt: sql`now()` } as any)
+        .where(
+          and(
+            inArray(aiAssessmentQuestions.questionSetId, setIds),
+            eq(aiAssessmentQuestions.questionId, oldQuestionId),
+          ),
+        )
+        .returning();
+
+      const [replacedQuestion] = await tx
         .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
         .from(zuvyQuestions)
         .where(eq(zuvyQuestions.id, oldQuestionId))
-        .limit(1),
-      this.db
-        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
-        .from(zuvyQuestions)
-        .where(eq(zuvyQuestions.id, newQuestionId))
-        .limit(1),
-    ]);
+        .limit(1);
 
-    const [row] = await this.db
-      .update(aiAssessmentQuestions)
-      .set({ questionId: newQuestionId, updatedAt: sql`now()` } as any)
-      .where(
-        and(
-          eq(aiAssessmentQuestions.questionSetId, questionSetId),
-          eq(aiAssessmentQuestions.questionId, oldQuestionId),
-        ),
-      )
-      .returning();
+      // The requested set's row first, so a caller reading the response as it
+      // did before - one row - still gets the row it asked about.
+      const row =
+        updated.find((r) => r.questionSetId === questionSetId) ?? updated[0];
 
-    if (!row) {
-      throw new NotFoundException('Question not found in the requested set');
-    }
-
-    return {
-      ...row,
-      replacedQuestionId: oldQuestionId,
-      replacementQuestionId: newQuestionId,
-      replacedQuestion,
-      replacementQuestion,
-    };
+      return {
+        ...row,
+        replacedQuestionId: oldQuestionId,
+        replacementQuestionId: newQuestionId,
+        replacedQuestion,
+        replacementQuestion,
+        setsUpdated: updated.length,
+        updatedQuestionSetIds: updated.map((r) => r.questionSetId),
+      };
+    });
   }
 }

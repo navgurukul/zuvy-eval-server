@@ -1,5 +1,5 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { Job } from 'bullmq';
 import {
   generateMcqPromptFromSpec,
@@ -18,6 +18,7 @@ import { EmbeddingsService } from 'src/llm/embeddings.service';
 import { VectorService } from 'src/vector/vector.service';
 import { GenerateTopicBatchJobPayload } from './dto/generate-questions.dto';
 import { QuestionsService } from './questions.service';
+import { GenerationRequestsService } from './generation-requests.service';
 import { shuffleMcqOptionOrder } from './mcq-option-shuffle.util';
 import {
   describeQuestionText,
@@ -393,6 +394,7 @@ export class QuestionsProcessor extends WorkerHost {
     private readonly questionsService: QuestionsService,
     private readonly embeddingsService: EmbeddingsService,
     private readonly vectorService: VectorService,
+    @Optional() private readonly requests?: GenerationRequestsService,
   ) {
     super();
   }
@@ -402,9 +404,42 @@ export class QuestionsProcessor extends WorkerHost {
     token?: string,
   ): Promise<void> {
     if (job.name === JOB_NAME) {
-      return this.handleGenerateTopicBatch(job);
+      try {
+        await this.handleGenerateTopicBatch(job);
+      } catch (error) {
+        // A failed attempt that will be tried again has not ended the job.
+        const lastAttempt =
+          (job.attemptsMade ?? 0) + 1 >= (job.opts?.attempts ?? 1);
+        if (lastAttempt) await this.tellRequest(job, error);
+        throw error;
+      }
+      await this.tellRequest(job);
+      return;
     }
     throw new Error(`Unknown job name: ${job.name}`);
+  }
+
+  /**
+   * Tells the generation request that this job has ended, so the request
+   * can be closed when its last job is in.
+   *
+   * Never throws. The questions are already stored by now, and a job that
+   * failed here would be run again and store them a second time.
+   */
+  private async tellRequest(
+    job: Job<GenerateTopicBatchJobPayload, void, string>,
+    error?: unknown,
+  ): Promise<void> {
+    const requestId = job.data.generationRequestId;
+    if (!requestId || !this.requests) return;
+    try {
+      await this.requests.jobFinished(requestId, error);
+    } catch (err) {
+      this.logger.error(
+        `Job ${job.id}: could not record its end on generation request ${requestId}: ` +
+          (err instanceof Error ? err.message : String(err)),
+      );
+    }
   }
 
   /**
@@ -1759,6 +1794,7 @@ export class QuestionsProcessor extends WorkerHost {
           };
         }),
         requestedByUserId,
+        job.data.generationRequestId,
       );
 
       this.logger.log(

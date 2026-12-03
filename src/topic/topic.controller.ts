@@ -19,6 +19,7 @@ import {
 } from '@nestjs/swagger';
 import { Request } from 'express';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
+import { StaffGuard } from 'src/auth/staff.guard';
 import { resolveOrgId } from 'src/auth/resolve-org-id';
 import { TopicService } from './topic.service';
 import { CreateTopicDto } from './dto/create-topic.dto';
@@ -44,6 +45,7 @@ import {
 export class TopicController {
   constructor(private readonly topicService: TopicService) {}
 
+  @UseGuards(StaffGuard)
   @Post()
   @ApiOperation({ summary: 'Create a topic' })
   @ApiBody({
@@ -99,6 +101,7 @@ export class TopicController {
     return this.topicService.findOne(this.getOrgId(req), +id);
   }
 
+  @UseGuards(StaffGuard)
   @Patch(':id')
   @ApiOperation({ summary: 'Update a topic' })
   @ApiBody({
@@ -118,6 +121,7 @@ export class TopicController {
     return this.topicService.update(this.getOrgId(req), +id, updateTopicDto);
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/subtopics')
   @ApiOperation({ summary: 'Add a subtopic to an existing topic' })
   @ApiBody({
@@ -143,6 +147,7 @@ export class TopicController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Delete(':id')
   @ApiOperation({ summary: 'Delete a topic' })
   remove(

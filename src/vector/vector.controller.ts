@@ -7,8 +7,16 @@ import {
   Param,
   Patch,
   Post,
+  UseGuards,
 } from '@nestjs/common';
-import { ApiBody, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  ApiBearerAuth,
+  ApiBody,
+  ApiOperation,
+  ApiTags,
+} from '@nestjs/swagger';
+import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
+import { StaffGuard } from 'src/auth/staff.guard';
 import { VectorService } from './vector.service';
 import { UpsertVectorsDto, EnsureCollectionDto } from './dto/create-vector.dto';
 import { UpdateVectorDto } from './dto/update-vector.dto';
@@ -16,7 +24,12 @@ import { SearchVectorsDto, DeleteVectorsDto } from './dto/search-vector.dto';
 import { VECTOR_STORE } from './constants';
 import type { IVectorStore } from './interfaces/vector-store.interface';
 
+// Upsert, delete and search on the questions index. These had no guard at
+// all, so anyone who could reach the server could delete the vectors mapping
+// depends on. Admin tooling: signed-in staff only.
 @ApiTags('Vector')
+@ApiBearerAuth('JWT-auth')
+@UseGuards(JwtAuthGuard, StaffGuard)
 @Controller('vector')
 export class VectorController {
   constructor(

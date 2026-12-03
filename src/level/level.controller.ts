@@ -23,6 +23,7 @@ import { LevelService } from './level.service';
 import { CreateLevelDto } from './dto/create-level.dto';
 import { UpdateLevelDto } from './dto/update-level.dto';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
+import { StaffGuard } from 'src/auth/staff.guard';
 
 @ApiTags('level')
 @Controller('level')
@@ -31,6 +32,7 @@ import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 export class LevelController {
   constructor(private readonly levelService: LevelService) {}
 
+  @UseGuards(StaffGuard)
   @Post()
   @ApiOperation({ summary: 'Create a level' })
   @ApiCreatedResponse({
@@ -43,6 +45,7 @@ export class LevelController {
     return this.levelService.create(createLevelDto);
   }
 
+  @UseGuards(StaffGuard)
   @Post('seed')
   @ApiOperation({ summary: 'Seed default levels' })
   @ApiResponse({ status: 200, description: 'Seed completed' })
@@ -66,6 +69,7 @@ export class LevelController {
     return this.levelService.findOne(+id);
   }
 
+  @UseGuards(StaffGuard)
   @Patch(':id')
   @ApiOperation({ summary: 'Update a level by id' })
   @ApiParam({ name: 'id', description: 'Level id', type: Number })
@@ -80,6 +84,7 @@ export class LevelController {
     return this.levelService.update(+id, updateLevelDto);
   }
 
+  @UseGuards(StaffGuard)
   @Delete(':id')
   @ApiOperation({ summary: 'Remove a level by id' })
   @ApiParam({ name: 'id', description: 'Level id', type: Number })

@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  HttpCode,
   Param,
   Patch,
   Post,
@@ -136,7 +137,8 @@ export class QuestionsController {
   @ApiQuery({ name: 'topicName', required: false, type: String })
   @UseGuards(JwtAuthGuard, StaffGuard)
   findAll(
-    @Req() req: Request & { user?: { orgId?: number | string } },
+    @Req()
+    req: Request & { user?: { sub?: string; orgId?: number | string } },
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('difficulty') difficulty?: string,
@@ -148,7 +150,28 @@ export class QuestionsController {
       limit,
       difficulty,
       topicName,
+      userId: Number(req.user?.sub) || undefined,
     });
+  }
+
+  @Post('bulk-delete')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard, StaffGuard)
+  @ApiOperation({
+    summary:
+      'Delete the selected questions that nothing depends on, and report the ones kept because an assessment uses them',
+  })
+  @ApiBody({
+    schema: { example: { ids: [11, 12, 13] } },
+  })
+  removeMany(
+    @Req() req: Request & { user?: { orgId?: number | string } },
+    @Body() body: { ids?: number[] },
+  ) {
+    return this.questionsCrudService.removeMany(
+      resolveOrgId(req),
+      body?.ids as number[],
+    );
   }
 
   @Get(':id')

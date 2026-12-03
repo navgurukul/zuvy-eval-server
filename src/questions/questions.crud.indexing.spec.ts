@@ -40,7 +40,7 @@ function buildService(existing: Record<string, unknown> | null = { id: 7 }) {
   };
 
   return {
-    service: new QuestionsCrudService(db as never),
+    service: new QuestionsCrudService(db as never, {} as never),
     outbox,
   };
 }

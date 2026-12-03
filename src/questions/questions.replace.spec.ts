@@ -82,7 +82,7 @@ function build(opts: {
     transaction: (fn: (t: typeof tx) => Promise<unknown>) => fn(tx),
   };
   return {
-    service: new QuestionsCrudService(db as never),
+    service: new QuestionsCrudService(db as never, {} as never),
     updates,
     selectCount: () => selects,
   };

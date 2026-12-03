@@ -5,9 +5,10 @@ import { PgDialect } from 'drizzle-orm/pg-core';
  * A stand-in for the database in service tests.
  *
  * Reads are answered in the order the service makes them, from the list a
- * test supplies. Writes are recorded, so a test can say what was stored and
- * - as often matters more - that nothing was. No test using this connects to
- * a database.
+ * test supplies. A subquery written with select() is a read like any other
+ * and takes an answer, though nothing ever looks at it. Writes are recorded,
+ * so a test can say what was stored and - as often matters more - that
+ * nothing was. No test using this connects to a database.
  */
 
 type Recorded = { table: unknown; values: any };
@@ -23,6 +24,8 @@ export function fakeDb(answers: unknown[][] = []) {
     rowLocks: 0,
     /** The condition of each read, in order: see valuesIn. */
     conditions: [] as unknown[],
+    /** The condition of each delete, in order. */
+    deleteConditions: [] as unknown[],
   };
   /** The row an UPDATE ... RETURNING should be laid over, per test. */
   const state: { row: Record<string, unknown> } = { row: {} };
@@ -41,6 +44,7 @@ export function fakeDb(answers: unknown[][] = []) {
       'innerJoin',
       'leftJoin',
       'limit',
+      'offset',
       'orderBy',
       'groupBy',
     ]) {
@@ -90,9 +94,14 @@ export function fakeDb(answers: unknown[][] = []) {
       },
     }),
     delete: (table: unknown) => ({
-      where: () => {
+      where: (condition: unknown) => {
         log.deletes.push(table);
-        return Promise.resolve();
+        log.deleteConditions.push(condition);
+        return {
+          // DELETE ... RETURNING answers from the list, as a read does.
+          returning: () => Promise.resolve(answers.shift() ?? []),
+          ...settled(undefined),
+        };
       },
     }),
     execute: () => {
@@ -122,6 +131,11 @@ function stored(values: Record<string, unknown>) {
  */
 export function valuesIn(condition: unknown): unknown[] {
   return new PgDialect().sqlToQuery(condition as SQL).params;
+}
+
+/** The condition as SQL text, with its values as $1, $2 and so on. */
+export function textOf(condition: unknown): string {
+  return new PgDialect().sqlToQuery(condition as SQL).sql;
 }
 
 /** The values of the writes to one table, in order. */

@@ -11,7 +11,7 @@ import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { topic } from './db/topic.schema';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import {
   normalizeTopicName,
   topicNameEquals,
@@ -109,20 +109,57 @@ export class TopicService {
 
   async update(orgId: number, id: number, updateTopicDto: UpdateTopicDto) {
     const scopedOrgId = this.requireOrgId(orgId);
-    const [updated] = await this.db
-      .update(topic)
-      .set({
-        ...(updateTopicDto.name !== undefined ? { name: updateTopicDto.name } : {}),
-        ...(updateTopicDto.description !== undefined
-          ? { description: updateTopicDto.description }
-          : {}),
-        ...(updateTopicDto.subtopic !== undefined
-          ? { subtopic: updateTopicDto.subtopic }
-          : {}),
-        updatedAt: new Date().toISOString(),
-      })
-      .where(and(eq(topic.id, id), eq(topic.orgId, scopedOrgId)))
-      .returning();
+    const name =
+      updateTopicDto.name === undefined
+        ? undefined
+        : normalizeTopicName(updateTopicDto.name);
+    if (name !== undefined && !name) {
+      throw new BadRequestException('Topic name cannot be empty');
+    }
+
+    const updated = await this.db.transaction(async (tx) => {
+      if (name !== undefined) {
+        // A rename is held to the same rule as an addition: it may not turn
+        // this topic into a second one of a name the org already has.
+        await tx.execute(
+          sql`select pg_advisory_xact_lock(${TOPIC_LOCK_NAMESPACE}::int4, ${scopedOrgId}::int4)`,
+        );
+        const [other] = await tx
+          .select({ id: topic.id, name: topic.name })
+          .from(topic)
+          .where(
+            and(
+              eq(topic.orgId, scopedOrgId),
+              topicNameEquals(topic.name, name),
+              ne(topic.id, id),
+            ),
+          )
+          .limit(1);
+        if (other) {
+          throw fail(
+            409,
+            'TOPIC_EXISTS',
+            `The topic "${other.name}" already exists.`,
+            { topicId: other.id, name: other.name },
+          );
+        }
+      }
+      const [row] = await tx
+        .update(topic)
+        .set({
+          ...(name !== undefined ? { name } : {}),
+          ...(updateTopicDto.description !== undefined
+            ? { description: updateTopicDto.description }
+            : {}),
+          ...(updateTopicDto.subtopic !== undefined
+            ? { subtopic: updateTopicDto.subtopic }
+            : {}),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(and(eq(topic.id, id), eq(topic.orgId, scopedOrgId)))
+        .returning();
+      return row;
+    });
     if (!updated) throw new NotFoundException(`Topic with id=${id} not found`);
     return this.withNormalizedSubtopics(updated);
   }

@@ -90,7 +90,11 @@ export function requestProblems(payload: GenerateQuestionsDto): string[] {
     }
   }
 
-  const total = (payload.topicConfigurations ?? []).reduce(
+  // Not being a list at all is refused where it always was, further on.
+  const configurations = Array.isArray(payload.topicConfigurations)
+    ? payload.topicConfigurations
+    : [];
+  const total = configurations.reduce(
     (sum, cfg) =>
       sum + (isPositiveInt(cfg?.totalQuestions) ? cfg.totalQuestions : 0),
     0,

@@ -85,6 +85,55 @@ describe('adding a topic', () => {
   });
 });
 
+describe('renaming a topic', () => {
+  it('is refused when it would make a second topic of a name the org has', async () => {
+    const { service, log } = build([[{ id: 5, name: 'Async Iterators' }]]);
+
+    const error = await service
+      .update(ORG, 9, { name: ' async  iterators' })
+      .catch((e) => e);
+
+    expect(error.code).toBe('TOPIC_EXISTS');
+    expect(error.getResponse().details).toEqual({
+      topicId: 5,
+      name: 'Async Iterators',
+    });
+    expect(log.updates).toHaveLength(0);
+    // Any topic of that name in the org, other than the one being renamed.
+    expect(valuesIn(log.conditions[0])).toEqual([ORG, 'async iterators', 9]);
+  });
+
+  it('stores the new name tidied, when no other topic has it', async () => {
+    const { service, log } = build([[]]);
+
+    await service.update(ORG, 9, { name: '  Async   Generators ' });
+
+    expect(written(log.updates, topic)[0]).toMatchObject({
+      name: 'Async Generators',
+    });
+    expect(log.executed).toBe(1);
+  });
+
+  it('looks for no clash when the name is not being changed', async () => {
+    const { service, log } = build([]);
+
+    await service.update(ORG, 9, { description: 'lorp' });
+
+    expect(log.conditions).toHaveLength(0);
+    expect(log.executed).toBe(0);
+    expect(written(log.updates, topic)[0]).not.toHaveProperty('name');
+  });
+
+  it('refuses a name that is only spaces', async () => {
+    const { service, log } = build([]);
+
+    await expect(service.update(ORG, 9, { name: '   ' })).rejects.toThrow(
+      BadRequestException,
+    );
+    expect(log.updates).toHaveLength(0);
+  });
+});
+
 describe('deleting a topic', () => {
   it('deletes one that nothing leans on', async () => {
     const { service, log } = build([[ASYNC], [{ count: 0 }], [], [{ id: 5 }]]);

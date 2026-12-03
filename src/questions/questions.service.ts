@@ -18,7 +18,7 @@ import {
 import { topic } from 'src/topic/db/topic.schema';
 import { normalizeTopicName, topicNameEquals } from 'src/topic/topic-name.util';
 import { Caller } from 'src/adaptive-assessment/adaptive-access.service';
-import { fail } from 'src/adaptive-assessment/errors';
+import { AdaptiveError, fail } from 'src/adaptive-assessment/errors';
 import {
   belowMinimum,
   requestProblems,
@@ -350,21 +350,32 @@ export class QuestionsService {
     const requestedBy = Number.isInteger(userId) && userId > 0 ? userId : null;
     const caller: Caller = { userId: requestedBy ?? 0, orgId };
 
-    const sourceAssessmentId = request.sourceAssessmentId ?? null;
+    let sourceAssessmentId = request.sourceAssessmentId ?? null;
     if (sourceAssessmentId !== null) {
-      // Also refuses an assessment that is gone or is another org's.
-      const { shortages } = await this.requests.assessmentShortage(
-        sourceAssessmentId,
-        caller,
-      );
-      const below = followUp ? [] : belowMinimum(requested, shortages);
-      if (below.length > 0) {
-        throw fail(
-          400,
-          'BELOW_ASSESSMENT_MINIMUM',
-          'You can raise any number, but not go below what the assessment needs.',
-          { below },
+      try {
+        // Also refuses an assessment that is gone or is another org's.
+        const { shortages } = await this.requests.assessmentShortage(
+          sourceAssessmentId,
+          caller,
         );
+        const below = followUp ? [] : belowMinimum(requested, shortages);
+        if (below.length > 0) {
+          throw fail(
+            400,
+            'BELOW_ASSESSMENT_MINIMUM',
+            'You can raise any number, but not go below what the assessment needs.',
+            { below },
+          );
+        }
+      } catch (error) {
+        // A retry outlives the assessment it began from: the questions are
+        // still wanted in the bank, so it goes ahead without the link.
+        const assessmentGone =
+          followUp &&
+          error instanceof AdaptiveError &&
+          error.code === 'ASSESSMENT_NOT_FOUND';
+        if (!assessmentGone) throw error;
+        sourceAssessmentId = null;
       }
     }
     const retryOfId = request.retryOfRequestId ?? null;
@@ -377,7 +388,11 @@ export class QuestionsService {
       requested,
       totalRequested,
       totalJobs: jobs.length,
-      payload: { ...request, retryOfRequestId: undefined },
+      payload: {
+        ...request,
+        sourceAssessmentId: sourceAssessmentId ?? undefined,
+        retryOfRequestId: undefined,
+      },
       sourceAssessmentId,
       retryOfId,
     });

@@ -116,6 +116,17 @@ describe('what is wrong with a request', () => {
   });
 });
 
+describe('a request whose topics are not a list', () => {
+  it('is left for the check that has always refused it', () => {
+    // It used to be read as a list here and fail before reaching that check.
+    for (const topicConfigurations of [undefined, null, 'Wug', { 0: 'x' }]) {
+      expect(
+        requestProblems(request({ topicConfigurations } as never)),
+      ).toEqual([]);
+    }
+  });
+});
+
 describe('tidying a request', () => {
   it('gives the cognitive level one spelling and trims the course content', () => {
     const tidy = tidied(

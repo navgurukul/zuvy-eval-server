@@ -1,6 +1,7 @@
 import { AdaptiveError, fail } from 'src/adaptive-assessment/errors';
 import {
   fakeDb,
+  textOf,
   valuesIn,
   written,
 } from 'src/adaptive-assessment/testing/fake-db';
@@ -349,11 +350,26 @@ describe('the badge', () => {
     expect(await service.current(CALLER)).toBeNull();
   });
 
-  it('is empty once the latest request is dismissed', async () => {
-    const dismissed = { ...COMPLETED, dismissedAt: '2026-12-03T11:00:00.000Z' };
-    const { service } = build([[dismissed]]);
+  it('is empty once every finished request is dismissed', async () => {
+    // The database leaves dismissed requests out; nothing is left to show.
+    const { service, log } = build([[]]);
 
     expect(await service.current(CALLER)).toBeNull();
+    expect(textOf(log.conditions[0])).toContain('"dismissed_at" is null');
+  });
+
+  it('passes over a dismissed request to an older one still generating', async () => {
+    // Request 205 finished and was dismissed while 204 was still running:
+    // 204 is what the search finds, because it asks for generating OR not
+    // dismissed, newest first.
+    const { service, log } = build([[request()]]);
+
+    const badge = await service.current(CALLER);
+
+    expect(badge).toMatchObject({ id: 204, status: 'generating' });
+    expect(textOf(log.conditions[0])).toMatch(
+      /"status" = \$3 or .*"dismissed_at" is null/,
+    );
   });
 
   it("looks only among the caller's own requests in their org", async () => {
@@ -361,7 +377,7 @@ describe('the badge', () => {
 
     await service.current(CALLER);
 
-    expect(valuesIn(log.conditions[0])).toEqual([4, 7]);
+    expect(valuesIn(log.conditions[0])).toEqual([4, 7, 'generating']);
   });
 
   it('cannot be closed while generating', async () => {

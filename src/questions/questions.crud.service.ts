@@ -21,6 +21,8 @@ import {
 import { fail } from 'src/adaptive-assessment/errors';
 import { aiAssessment } from 'src/db/schema/ai-assessment';
 import { questionGenerationRequests } from 'src/db/schema/generationRequest';
+import { zuvyBootcampsRO } from 'src/db/schema/zuvy-readonly.schema';
+import { shownTo } from './generation-requests.service';
 import { studentAnswers } from 'src/db/schema/studentAnswer';
 import { VectorService } from 'src/vector/vector.service';
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
@@ -39,7 +41,20 @@ const QUESTIONS_COLLECTION = 'QUESTIONS';
 /** The most questions one bulk delete may name. */
 export const MAX_BULK_DELETE = 100;
 
-type UsedIn = { id: number; title: string };
+/**
+ * An assessment that holds a question. One of another organization is
+ * counted but not named: earlier assessments could take questions from any
+ * org's bank, and whose they are is not this org's to see.
+ */
+type UsedIn = { id: number | null; title: string };
+
+const ELSEWHERE: UsedIn = {
+  id: null,
+  title: 'An assessment in another organization',
+};
+
+/** Where one question is used: how many assessments, and those to name. */
+type Usage = { count: number; assessments: UsedIn[] };
 
 @Injectable()
 export class QuestionsCrudService {
@@ -141,7 +156,11 @@ export class QuestionsCrudService {
 
     const conditions = [
       eq(zuvyQuestions.orgId, orgId),
-      difficulty ? eq(zuvyQuestions.difficulty, difficulty) : undefined,
+      // As the topic counts read it: "Easy" and " easy" are easy. Compared
+      // exactly, a question stored that way was counted and never listed.
+      difficulty
+        ? sql`LOWER(TRIM(${zuvyQuestions.difficulty})) = ${difficulty.toLowerCase()}`
+        : undefined,
       topicName
         ? topicNameEquals(zuvyQuestions.topicName, topicName)
         : undefined,
@@ -167,12 +186,12 @@ export class QuestionsCrudService {
 
     const ids = rows.map((row) => row.id);
     const [usedIn, answered, newest] = await Promise.all([
-      this.usedIn(ids),
+      this.usedIn(orgId, ids),
       this.answered(ids),
       this.latestGenerationOf(orgId, params.userId),
     ]);
     const data = rows.map((row) => {
-      const usage = usedIn.get(row.id)?.length ?? 0;
+      const usage = usedIn.get(row.id)?.count ?? 0;
       return {
         ...row,
         usage,
@@ -349,14 +368,20 @@ export class QuestionsCrudService {
       ids.length === 0 ||
       ids.some((id) => !Number.isInteger(id) || id <= 0)
     ) {
-      throw new BadRequestException(
+      throw fail(
+        400,
+        'VALIDATION_FAILED',
         'ids must be a non-empty array of positive integers',
+        { fields: ['ids'] },
       );
     }
     const wanted = [...new Set(ids)];
     if (wanted.length > MAX_BULK_DELETE) {
-      throw new BadRequestException(
+      throw fail(
+        400,
+        'VALIDATION_FAILED',
         `At most ${MAX_BULK_DELETE} questions can be deleted at once`,
+        { fields: ['ids'] },
       );
     }
 
@@ -413,14 +438,17 @@ export class QuestionsCrudService {
             ),
           )
       : [];
-    const usedIn = await this.usedIn(kept.map((row) => row.id));
+    const usedIn = await this.usedIn(
+      orgId,
+      kept.map((row) => row.id),
+    );
 
     await this.removeVectors(deleted);
 
     return {
       deleted,
       notDeleted: kept.map((row) => {
-        const assessments = usedIn.get(row.id) ?? [];
+        const assessments = usedIn.get(row.id)?.assessments ?? [];
         return {
           id: row.id,
           question: row.question,
@@ -456,8 +484,11 @@ export class QuestionsCrudService {
    * The assessments, not deleted, whose sets hold each question. A common
    * question sits in every set of its assessment, and is used once.
    */
-  private async usedIn(ids: number[]): Promise<Map<number, UsedIn[]>> {
-    const out = new Map<number, UsedIn[]>();
+  private async usedIn(
+    orgId: number,
+    ids: number[],
+  ): Promise<Map<number, Usage>> {
+    const out = new Map<number, Usage>();
     if (ids.length === 0) return out;
 
     const rows = await this.db
@@ -465,6 +496,7 @@ export class QuestionsCrudService {
         questionId: aiAssessmentQuestions.questionId,
         id: aiAssessment.id,
         title: aiAssessment.title,
+        orgId: zuvyBootcampsRO.organizationId,
       })
       .from(aiAssessmentQuestions)
       .innerJoin(
@@ -475,18 +507,32 @@ export class QuestionsCrudService {
         aiAssessment,
         eq(aiAssessment.id, aiAssessmentQuestionSets.aiAssessmentId),
       )
+      .leftJoin(
+        zuvyBootcampsRO,
+        eq(zuvyBootcampsRO.id, aiAssessment.bootcampId),
+      )
       .where(
         and(
           inArray(aiAssessmentQuestions.questionId, ids),
           isNull(aiAssessment.deletedAt),
         ),
       );
+
+    const counted = new Map<number, Set<number>>();
     for (const row of rows) {
-      if (!out.has(row.questionId)) out.set(row.questionId, []);
-      const assessments = out.get(row.questionId)!;
-      if (!assessments.some((a) => a.id === row.id)) {
-        assessments.push({ id: row.id, title: row.title });
+      if (!counted.has(row.questionId)) counted.set(row.questionId, new Set());
+      const seen = counted.get(row.questionId)!;
+      if (seen.has(row.id)) continue;
+      seen.add(row.id);
+
+      const usage = out.get(row.questionId) ?? { count: 0, assessments: [] };
+      usage.count += 1;
+      if (row.orgId === orgId) {
+        usage.assessments.push({ id: row.id, title: row.title });
+      } else if (!usage.assessments.includes(ELSEWHERE)) {
+        usage.assessments.push(ELSEWHERE);
       }
+      out.set(row.questionId, usage);
     }
     return out;
   }
@@ -503,7 +549,7 @@ export class QuestionsCrudService {
 
   /**
    * The generation request whose questions are marked New for this caller:
-   * their latest, until they dismiss it - the one the badge shows.
+   * the one the badge shows.
    */
   private async latestGenerationOf(
     orgId: number,
@@ -511,20 +557,12 @@ export class QuestionsCrudService {
   ): Promise<number | null> {
     if (!userId) return null;
     const [latest] = await this.db
-      .select({
-        id: questionGenerationRequests.id,
-        dismissedAt: questionGenerationRequests.dismissedAt,
-      })
+      .select({ id: questionGenerationRequests.id })
       .from(questionGenerationRequests)
-      .where(
-        and(
-          eq(questionGenerationRequests.orgId, orgId),
-          eq(questionGenerationRequests.requestedBy, userId),
-        ),
-      )
+      .where(shownTo(orgId, userId))
       .orderBy(desc(questionGenerationRequests.id))
       .limit(1);
-    return latest && !latest.dismissedAt ? latest.id : null;
+    return latest?.id ?? null;
   }
 
   async findReplacements(params: {

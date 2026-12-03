@@ -388,6 +388,48 @@ describe('asking again', () => {
   });
 });
 
+describe('asking again after the assessment was deleted', () => {
+  const CALLER = { userId: 7, orgId: 4 };
+  const gone = () => fail(404, 'ASSESSMENT_NOT_FOUND', 'deleted');
+
+  it('retries all the same, without the link to it', async () => {
+    const { service, requests, opened, queue } = build();
+    requests.assessmentShortage.mockRejectedValueOnce(gone());
+
+    const result = await service.retry(190, CALLER);
+
+    expect(result.generationRequestId).toBe(204);
+    expect(queue.add).toHaveBeenCalled();
+    expect(opened()).toMatchObject({
+      sourceAssessmentId: null,
+      retryOfId: 190,
+    });
+    expect(
+      (opened().payload as GenerateQuestionsDto).sourceAssessmentId,
+    ).toBeUndefined();
+  });
+
+  it("still refuses another org's assessment", async () => {
+    const { service, requests, queue } = build();
+    requests.assessmentShortage.mockRejectedValueOnce(
+      fail(403, 'ORG_MISMATCH', 'another organization'),
+    );
+
+    expect(await codeOf(service.retry(190, CALLER))).toBe('ORG_MISMATCH');
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('refuses a first request for an assessment that is gone', async () => {
+    const { service, requests, queue } = build();
+    requests.assessmentShortage.mockRejectedValueOnce(gone());
+
+    expect(await codeOf(service.enqueueGeneration(GAP_REQUEST, 4, '7'))).toBe(
+      'ASSESSMENT_NOT_FOUND',
+    );
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+});
+
 describe('storing generated questions', () => {
   const ROW = {
     orgId: 4,

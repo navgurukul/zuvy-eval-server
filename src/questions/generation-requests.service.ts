@@ -1,5 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { and, desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, isNull, or, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   AdaptiveAccessService,
@@ -174,17 +174,17 @@ export class GenerationRequestsService {
   // ─── Read by the badge and the gaps page ─────────────────────────────
 
   /**
-   * What the badge shows: the caller's latest request, unless they have
-   * dismissed it.
+   * What the badge shows: the caller's latest request that is still
+   * generating, or has finished and not been dismissed.
    */
   async current(caller: Caller) {
     const [latest] = await this.db
       .select()
       .from(questionGenerationRequests)
-      .where(mineIn(caller))
+      .where(shownTo(caller.orgId, caller.userId))
       .orderBy(desc(questionGenerationRequests.id))
       .limit(1);
-    if (!latest || latest.dismissedAt) return null;
+    if (!latest) return null;
 
     const row = await this.settled(latest);
     return this.summary(row, await this.shortageFor(row, caller));
@@ -375,6 +375,24 @@ export class GenerationRequestsService {
       .emit('generation:updated', { id: row.id, status: row.status });
   }
 }
+
+/**
+ * The requests of a user that are on show: generating, or finished and not
+ * dismissed. The newest of them is the badge, and its questions are the ones
+ * marked New in the Question Bank.
+ *
+ * A dismissed request is passed over rather than ending the search, so
+ * dismissing a newer request does not hide an older one still generating.
+ */
+export const shownTo = (orgId: number, userId: number) =>
+  and(
+    eq(questionGenerationRequests.orgId, orgId),
+    eq(questionGenerationRequests.requestedBy, userId),
+    or(
+      eq(questionGenerationRequests.status, 'generating'),
+      isNull(questionGenerationRequests.dismissedAt),
+    ),
+  );
 
 const mineIn = (caller: Caller) =>
   and(

@@ -1,4 +1,4 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { AdaptiveError } from 'src/adaptive-assessment/errors';
 import {
   fakeDb,
@@ -28,11 +28,12 @@ const question = (id: number, generationRequestId: number | null = null) => ({
   question: `wug ${id}?`,
   generationRequestId,
 });
-const use = (questionId: number, id: number, title = `Assessment ${id}`) => ({
-  questionId,
-  id,
-  title,
-});
+const use = (
+  questionId: number,
+  id: number,
+  title = `Assessment ${id}`,
+  orgId = ORG,
+) => ({ questionId, id, title, orgId });
 
 function build(answers: unknown[][], vectorDelete = jest.fn()) {
   const { db, log } = fakeDb(answers);
@@ -130,16 +131,46 @@ describe('the Question Bank list', () => {
   });
 
   it('marks nothing New once I have dismissed that generation', async () => {
-    const { data } = await find(
-      list(
-        [question(11, 204)],
-        [],
-        [],
-        [{ id: 204, dismissedAt: '2026-12-03T11:00:00.000Z' }],
-      ),
-    );
+    // The database leaves a dismissed request out, so there is none.
+    const { data } = await find(list([question(11, 204)], [], [], []));
 
     expect(data[0].isNew).toBe(false);
+  });
+
+  it('counts an assessment of another org, without naming it', async () => {
+    // Earlier assessments could take questions from any org's bank.
+    const { service } = build([
+      ...SUBQUERIES,
+      [],
+      [{ id: 12, question: 'wug 12?' }],
+      [use(12, 15), use(12, 77, 'Their Final Exam', 9), use(12, 78, 'x', 9)],
+    ]);
+
+    const { notDeleted } = await service.removeMany(ORG, [12]);
+
+    expect(notDeleted[0].usedIn).toEqual([
+      { id: 15, title: 'Assessment 15' },
+      { id: null, title: 'An assessment in another organization' },
+    ]);
+    expect(JSON.stringify(notDeleted)).not.toContain('Their Final Exam');
+  });
+
+  it('counts every assessment toward usage, whichever org it is in', async () => {
+    const { data } = await find(
+      list([question(11)], [use(11, 15), use(11, 77, 'theirs', 9)]),
+    );
+
+    expect(data[0]).toMatchObject({ usage: 2, canDelete: false });
+  });
+
+  it('filters by difficulty however the difficulty was stored', async () => {
+    const { service, log } = build(list([question(11)]));
+
+    await service.findAll({ orgId: ORG, difficulty: ' Easy ' });
+
+    // "Easy" in the bank is easy, as the topic counts read it.
+    expect(textOf(log.conditions[0])).toMatch(/LOWER\(TRIM\(.*"difficulty"/);
+    expect(valuesIn(log.conditions[0])).toEqual([ORG, 'easy']);
   });
 
   it('looks for my latest generation among my own in this org', async () => {
@@ -147,7 +178,7 @@ describe('the Question Bank list', () => {
 
     await service.findAll({ orgId: ORG, userId: ME });
 
-    expect(valuesIn(log.conditions[4])).toEqual([ORG, ME]);
+    expect(valuesIn(log.conditions[4])).toEqual([ORG, ME, 'generating']);
   });
 
   it('pages as before, and keeps every column of the question', async () => {
@@ -295,9 +326,11 @@ describe('deleting questions', () => {
     );
 
     for (const ids of [[], [0], [1.5], ['11'], undefined, tooMany]) {
-      await expect(service.removeMany(ORG, ids as never)).rejects.toThrow(
-        BadRequestException,
-      );
+      const error = await service.removeMany(ORG, ids as never).catch((e) => e);
+
+      expect(error).toBeInstanceOf(AdaptiveError);
+      expect(error.code).toBe('VALIDATION_FAILED');
+      expect(error.getStatus()).toBe(400);
     }
     expect(log.deletes).toHaveLength(0);
   });

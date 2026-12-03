@@ -831,6 +831,14 @@ describe('the Question Bank and the topic list', () => {
     const refusal = await s.topics.remove(ORG, ids.Wug).catch((e) => e);
     expect(refusal.code).toBe('TOPIC_IN_USE');
     expect(refusal.getResponse().details.questions).toBeGreaterThan(0);
+    // Nor renamed: its questions find it by name. Case alone may change.
+    expect(await codeOf(s.topics.update(ORG, ids.Wug, { name: 'Wugs' }))).toBe(
+      'TOPIC_IN_USE',
+    );
+    expect((await s.topics.update(ORG, ids.Wug, { name: 'WUG' })).name).toBe(
+      'WUG',
+    );
+    await s.topics.update(ORG, ids.Wug, { name: 'Wug' });
     expect(await s.topics.remove(ORG, created.id)).toEqual({
       id: created.id,
       deleted: true,

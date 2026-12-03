@@ -114,6 +114,59 @@ describe('renaming a topic', () => {
     expect(log.executed).toBe(1);
   });
 
+  it('is refused for a new name while the Question Bank holds its questions', async () => {
+    // Questions find their topic by name. Renamed, "JS Basics" showed none
+    // of its 200 questions, and could then be deleted from under them.
+    const { service, log } = build([
+      [],
+      [{ name: 'JS Basics' }],
+      [{ count: 200 }],
+      [],
+    ]);
+
+    const error = await service
+      .update(ORG, 9, { name: 'JavaScript Basics' })
+      .catch((e) => e);
+
+    expect(error.code).toBe('TOPIC_IN_USE');
+    expect(error.message).toContain('cannot be renamed');
+    expect(error.getResponse().details).toEqual({
+      questions: 200,
+      assessments: [],
+    });
+    expect(log.updates).toHaveLength(0);
+    // Its questions are counted under the name it has now.
+    expect(valuesIn(log.conditions[2])).toEqual([ORG, 'js basics']);
+  });
+
+  it('is refused for a new name while an assessment has it selected', async () => {
+    const using = [{ id: 15, title: 'JS Functions & Async' }];
+    const { service, log } = build([
+      [],
+      [{ name: 'JS Basics' }],
+      [{ count: 0 }],
+      using,
+    ]);
+
+    const error = await service
+      .update(ORG, 9, { name: 'JavaScript Basics' })
+      .catch((e) => e);
+
+    expect(error.code).toBe('TOPIC_IN_USE');
+    expect(error.getResponse().details.assessments).toEqual(using);
+    expect(log.updates).toHaveLength(0);
+  });
+
+  it('may change case and spacing whatever leans on it: those still find it', async () => {
+    const { service, log } = build([[], [{ name: 'js  basics' }]]);
+
+    await service.update(ORG, 9, { name: 'JS Basics' });
+
+    expect(written(log.updates, topic)[0]).toMatchObject({ name: 'JS Basics' });
+    // The clash and the topic itself; nothing was counted.
+    expect(log.conditions).toHaveLength(2);
+  });
+
   it('looks for no clash when the name is not being changed', async () => {
     const { service, log } = build([]);
 

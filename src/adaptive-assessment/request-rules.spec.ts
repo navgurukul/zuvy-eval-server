@@ -10,7 +10,7 @@ import {
 import { SaveAnswerDto } from './dto/attempt.dto';
 import { AdaptiveError, MAX_ID, adaptiveValidationPipe } from './errors';
 import { withIsoTimes } from './iso-times.interceptor';
-import { fakeDb, valuesIn } from './testing/fake-db';
+import { fakeDb, textOf, valuesIn } from './testing/fake-db';
 
 /**
  * What a request must look like before any service sees it, and what a
@@ -241,6 +241,24 @@ describe('reading an assessment to edit it', () => {
         }),
       ),
     ).toBe('ASSESSMENT_NOT_FOUND');
+  });
+
+  it('finds only an assessment the wizard made, locked or not', async () => {
+    // One made by the earlier flow has no settings for these routes to
+    // work with; to them it does not exist.
+    const plain = service([[row]]);
+    const forEdit = service(locked());
+    const caller = { userId: 7, orgId: 4 };
+
+    await plain.access.assessmentFor(15, caller);
+    await forEdit.access.assessmentForEdit(forEdit.db as never, 15, caller);
+
+    expect(textOf(plain.log.conditions[0])).toContain(
+      '"wizard_step" is not null',
+    );
+    expect(textOf(forEdit.log.conditions[0])).toContain(
+      '"wizard_step" is not null',
+    );
   });
 
   it('reads without a lock when nothing is being edited', async () => {

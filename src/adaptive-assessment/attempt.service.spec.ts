@@ -6,7 +6,7 @@ import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { AssessmentRow } from './adaptive-access.service';
 import { AttemptRow, AttemptService } from './attempt.service';
 import { AdaptiveError } from './errors';
-import { fakeDb, valuesIn, written } from './testing/fake-db';
+import { fakeDb, textOf, valuesIn, written } from './testing/fake-db';
 
 /**
  * A student's attempt, with the database replaced by a stand-in that answers
@@ -186,6 +186,16 @@ describe('the student card', () => {
 
     expect(await codeOf(service.state(896, STUDENT))).toBe('NOT_ENROLLED');
   });
+
+  it('is chosen among the assessments the wizard made', async () => {
+    // One made by the earlier flow, saved later, must not hide a live
+    // assessment of the wizard, nor be offered here with no time limit.
+    const { service, log } = build([[LIVE], []]);
+
+    await service.state(896, STUDENT);
+
+    expect(textOf(log.conditions[0])).toContain('"wizard_step" is not null');
+  });
 });
 
 describe('starting an attempt', () => {
@@ -220,6 +230,16 @@ describe('starting an attempt', () => {
     const { service } = build([[LIVE]], { enrolled: false });
 
     expect(await codeOf(service.start(15, STUDENT))).toBe('NOT_ENROLLED');
+  });
+
+  it('does not find an assessment the earlier flow made', async () => {
+    // The database, asked for a wizard assessment with that id, has none.
+    const { service, log } = build([[]]);
+
+    expect(await codeOf(service.start(15, STUDENT))).toBe(
+      'ASSESSMENT_NOT_FOUND',
+    );
+    expect(textOf(log.conditions[0])).toContain('"wizard_step" is not null');
   });
 
   const firstStart = (sets: unknown[], rest: unknown[][] = []) => [

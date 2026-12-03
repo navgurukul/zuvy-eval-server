@@ -3,7 +3,7 @@ import { AssessmentRow } from './adaptive-access.service';
 import { AdaptiveAssessmentService } from './adaptive-assessment.service';
 import { AdaptiveError } from './errors';
 import { ModuleChapter } from './module-content.util';
-import { fakeDb, written } from './testing/fake-db';
+import { fakeDb, textOf, written } from './testing/fake-db';
 
 /**
  * The wizard and lifecycle of an adaptive assessment, with the database and
@@ -184,6 +184,16 @@ describe('creating an assessment', () => {
       createdBy: 12,
       totalNumberOfQuestions: 20,
     });
+  });
+
+  it('counts only the wizard assessments of the module when deciding', async () => {
+    // An assessment the earlier flow left in the module is not in the
+    // list the instructor sees, and does not take the Baseline's place.
+    const { service, log } = build({ answers: [[]] });
+
+    await service.create(NEW, CALLER);
+
+    expect(textOf(log.conditions[0])).toContain('"wizard_step" is not null');
   });
 
   it('does not make a later one the Baseline', async () => {

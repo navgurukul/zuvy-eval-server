@@ -8,6 +8,7 @@ import {
   Put,
   Req,
   UseGuards,
+  UseInterceptors,
   UsePipes,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
@@ -21,6 +22,7 @@ import {
   ViolationDto,
 } from './dto/attempt.dto';
 import { adaptiveValidationPipe } from './errors';
+import { IsoTimesInterceptor } from './iso-times.interceptor';
 import { ReportsService } from './reports.service';
 
 /**
@@ -34,6 +36,7 @@ import { ReportsService } from './reports.service';
 @ApiTags('Adaptive Assessment (student)')
 @ApiBearerAuth('JWT-auth')
 @UseGuards(JwtAuthGuard)
+@UseInterceptors(IsoTimesInterceptor)
 @UsePipes(adaptiveValidationPipe())
 @Controller('adaptive-assessment/student')
 export class AdaptiveStudentController {

@@ -119,6 +119,8 @@ function build(
   const access = {
     moduleFor: jest.fn(() => Promise.resolve(MODULE)),
     assessmentFor: jest.fn(() => Promise.resolve(assessment)),
+    // The locked read an edit starts from.
+    assessmentForEdit: jest.fn(() => Promise.resolve(assessment)),
   };
   const moduleContent = {
     chaptersOfModule: jest.fn(() =>
@@ -134,11 +136,13 @@ function build(
     check: jest.fn(() => Promise.resolve({ canBuild: false, totalShort: 28 })),
     build: jest.fn(() => Promise.resolve({ assessmentId: 15 })),
   };
+  const attempts = { closeStarted: jest.fn(() => Promise.resolve()) };
   const service = new AdaptiveAssessmentService(
     db as never,
     access as never,
     moduleContent as never,
     pool as never,
+    attempts as never,
   );
   // The page-shaped response is assembled from several reads of its own; here
   // the stored row stands for it.
@@ -148,7 +152,7 @@ function build(
       Promise.resolve(row)) as never);
 
   const stored = () => written(log.updates, aiAssessment);
-  return { service, log, pool, access, stored };
+  return { service, log, pool, access, attempts, stored };
 }
 
 const codeOf = (promise: Promise<unknown>) =>
@@ -240,6 +244,56 @@ describe('editing the details', () => {
       totalNumberOfQuestions: 30,
       poolStatus: 'stale',
     });
+  });
+
+  it('returns a scheduled assessment to draft when its sets go out of date', async () => {
+    // Left scheduled it would open with sets built for another size, and
+    // then be locked.
+    const { service, stored } = build({
+      assessment: {
+        poolStatus: 'built',
+        status: 'scheduled',
+        startDatetime: inDays(1),
+        endDatetime: inDays(3),
+      },
+    });
+
+    await service.updateDetails(15, { questionsPerSet: 30 }, CALLER);
+
+    expect(stored()[0]).toMatchObject({
+      poolStatus: 'stale',
+      status: 'draft',
+      startDatetime: null,
+      endDatetime: null,
+    });
+  });
+
+  it('keeps a scheduled assessment scheduled when only the name changes', async () => {
+    const { service, stored } = build({
+      assessment: {
+        poolStatus: 'built',
+        status: 'scheduled',
+        startDatetime: inDays(1),
+        endDatetime: inDays(3),
+      },
+    });
+
+    await service.updateDetails(15, { title: 'wug' }, CALLER);
+
+    expect(stored()[0]).not.toHaveProperty('status');
+    expect(stored()[0]).not.toHaveProperty('poolStatus');
+  });
+
+  it('edits the assessment as it stands under its lock', async () => {
+    const { service, access } = build();
+
+    await service.updateDetails(15, { title: 'wug' }, CALLER);
+
+    expect(access.assessmentForEdit).toHaveBeenCalledWith(
+      expect.anything(),
+      15,
+      CALLER,
+    );
   });
 
   it('leaves built sets alone when only the name changes', async () => {
@@ -371,6 +425,54 @@ describe('saving the table and the level signal', () => {
     );
 
     expect(stored()[0]).not.toHaveProperty('poolStatus');
+  });
+
+  it('knows an unchanged table however the database orders its keys', async () => {
+    // A stored table comes back with its keys sorted the database's way,
+    // not the way they were written.
+    const asStored = NAMED_TABLE.map((row) => ({
+      easy: row.easy,
+      hard: row.hard,
+      medium: row.medium,
+      topicId: row.topicId,
+      topicName: row.topicName,
+    }));
+    const { service, stored } = build({
+      assessment: {
+        poolStatus: 'built',
+        questionDistribution: asStored,
+        levelSignal: [{ weightage: 100, chapterId: 6688 }],
+      } as never,
+    });
+
+    await service.saveBlueprint(
+      15,
+      { distribution: TABLE, levelSignal: SIGNAL },
+      CALLER,
+    );
+
+    expect(stored()[0]).not.toHaveProperty('poolStatus');
+  });
+
+  it('returns a scheduled assessment to draft when the table changes', async () => {
+    const { service, stored } = build({
+      assessment: {
+        poolStatus: 'built',
+        status: 'scheduled',
+        startDatetime: inDays(1),
+        endDatetime: inDays(3),
+        questionDistribution: [{ ...NAMED_TABLE[0], easy: 9 }, NAMED_TABLE[1]],
+        levelSignal: SIGNAL,
+      } as never,
+    });
+
+    await service.saveBlueprint(
+      15,
+      { distribution: TABLE, levelSignal: SIGNAL },
+      CALLER,
+    );
+
+    expect(stored()[0]).toMatchObject({ poolStatus: 'stale', status: 'draft' });
   });
 
   it('is refused once the assessment is live', async () => {
@@ -726,12 +828,37 @@ describe('deleting an assessment', () => {
   });
 
   it('is refused while the assessment is live', async () => {
-    const { service, log } = build({ assessment: { status: 'published' } });
+    const { service, log, attempts } = build({
+      assessment: { status: 'published' },
+    });
 
     expect(await codeOf(service.remove(15, { confirm: true }, CALLER))).toBe(
       'ASSESSMENT_LIVE_LOCKED',
     );
     expect(log.updates).toHaveLength(0);
+    expect(attempts.closeStarted).not.toHaveBeenCalled();
+  });
+
+  it('first scores the attempts students started and never submitted', async () => {
+    // After the delete nothing reads the assessment again, so an attempt
+    // left open would never count toward its student's grade.
+    const { service, attempts, stored } = build({
+      assessment: {
+        status: 'published',
+        startDatetime: inDays(-9),
+        endDatetime: inDays(-1),
+      },
+      answers: [[{ count: 3 }]],
+    });
+    attempts.closeStarted.mockImplementation(() => {
+      expect(stored()).toHaveLength(0);
+      return Promise.resolve();
+    });
+
+    await service.remove(15, { confirm: true }, CALLER);
+
+    expect(attempts.closeStarted).toHaveBeenCalledTimes(1);
+    expect(stored()).toHaveLength(1);
   });
 
   it('is allowed again once it has ended', async () => {

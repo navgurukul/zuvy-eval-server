@@ -359,7 +359,18 @@ export class AttemptService {
 
   // ─── During the attempt ──────────────────────────────────────────────
 
-  /** "Save & Next": stores one answer, replacing any earlier one. */
+  /**
+   * "Save & Next": stores one answer, replacing any earlier one.
+   *
+   * Under the attempt's lock, so a save and a submit arriving together take
+   * turns: an answer is stored before the attempt is scored or refused
+   * after, never slipped in between.
+   *
+   * After the deadline a save is refused. The attempt itself is left open
+   * through the short grace a submit is allowed, so a submit already on its
+   * way still lands with the answers it carries; once the grace is over the
+   * attempt is closed here, scored from what was saved in time.
+   */
   async saveAnswer(
     assessmentId: number,
     questionId: number,
@@ -367,75 +378,83 @@ export class AttemptService {
     studentId: number,
   ) {
     const assessment = await this.assessment(assessmentId);
-    const attempt = await this.attemptOf(assessmentId, studentId);
-    if (!attempt?.startedAt) {
-      throw fail(404, 'ATTEMPT_NOT_FOUND', 'Start the assessment first.');
-    }
-    if (attempt.status === 1) {
-      throw fail(
-        409,
-        'ATTEMPT_ALREADY_SUBMITTED',
-        'You have already submitted this assessment.',
-      );
-    }
-    if (timeIsUp(attempt.deadlineAt)) {
-      await this.finalize(assessment, studentId, 'timer');
-      throw fail(
-        409,
-        'ATTEMPT_TIME_UP',
-        'Your time is up. Your answers were submitted.',
-      );
-    }
+    const saved = await this.db.transaction(async (tx) => {
+      const attempt = await this.lockAttempt(tx, assessmentId, studentId);
+      if (!attempt?.startedAt) {
+        throw fail(404, 'ATTEMPT_NOT_FOUND', 'Start the assessment first.');
+      }
+      if (attempt.status === 1) {
+        throw fail(
+          409,
+          'ATTEMPT_ALREADY_SUBMITTED',
+          'You have already submitted this assessment.',
+        );
+      }
+      const now = new Date();
+      if (timeIsUp(attempt.deadlineAt, now)) {
+        if (timeIsUp(attempt.deadlineAt, now, SUBMIT_GRACE_MS)) {
+          await this.finalizeIn(tx, assessment, attempt, 'timer');
+        }
+        // Reported after the transaction: raising it here would undo the
+        // close just made.
+        return null;
+      }
 
-    const [inSet] = await this.db
-      .select({ id: aiAssessmentQuestions.id })
-      .from(aiAssessmentQuestions)
-      .where(
-        and(
-          eq(aiAssessmentQuestions.questionSetId, attempt.questionSetId!),
-          eq(aiAssessmentQuestions.questionId, questionId),
-        ),
-      )
-      .limit(1);
-    if (!inSet) {
-      throw fail(
-        400,
-        'QUESTION_NOT_IN_SET',
-        'That question is not part of your assessment.',
-      );
+      const [inSet] = await tx
+        .select({ id: aiAssessmentQuestions.id })
+        .from(aiAssessmentQuestions)
+        .where(
+          and(
+            eq(aiAssessmentQuestions.questionSetId, attempt.questionSetId!),
+            eq(aiAssessmentQuestions.questionId, questionId),
+          ),
+        )
+        .limit(1);
+      if (!inSet) {
+        throw fail(
+          400,
+          'QUESTION_NOT_IN_SET',
+          'That question is not part of your assessment.',
+        );
+      }
+
+      const answeredAt = now.toISOString();
+      await tx
+        .insert(studentAnswers)
+        .values({
+          studentId,
+          aiAssessmentId: assessmentId,
+          questionId,
+          selectedOption,
+          isCorrect: 0,
+          answeredAt,
+        })
+        .onConflictDoUpdate({
+          target: answerKey,
+          set: { selectedOption, answeredAt },
+        });
+
+      const [{ count }] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(studentAnswers)
+        .where(
+          and(
+            eq(studentAnswers.studentId, studentId),
+            eq(studentAnswers.aiAssessmentId, assessmentId),
+            isNotNull(studentAnswers.selectedOption),
+          ),
+        );
+      return {
+        saved: true,
+        answered: Number(count),
+        secondsLeft: secondsLeft(attempt.deadlineAt),
+      };
+    });
+
+    if (!saved) {
+      throw fail(409, 'ATTEMPT_TIME_UP', 'Your time is up.');
     }
-
-    const answeredAt = new Date().toISOString();
-    await this.db
-      .insert(studentAnswers)
-      .values({
-        studentId,
-        aiAssessmentId: assessmentId,
-        questionId,
-        selectedOption,
-        isCorrect: 0,
-        answeredAt,
-      })
-      .onConflictDoUpdate({
-        target: answerKey,
-        set: { selectedOption, answeredAt },
-      });
-
-    const [{ count }] = await this.db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(studentAnswers)
-      .where(
-        and(
-          eq(studentAnswers.studentId, studentId),
-          eq(studentAnswers.aiAssessmentId, assessmentId),
-          isNotNull(studentAnswers.selectedOption),
-        ),
-      );
-    return {
-      saved: true,
-      answered: Number(count),
-      secondsLeft: secondsLeft(attempt.deadlineAt),
-    };
+    return saved;
   }
 
   /**
@@ -464,7 +483,14 @@ export class AttemptService {
       if (!row?.startedAt) {
         throw fail(404, 'ATTEMPT_NOT_FOUND', 'Start the assessment first.');
       }
-      if (row.status === 1 || !tracked || limit === null) {
+      // Nothing counts once the attempt is over, by a submit or by the
+      // clock: what a student does after their time is up is not part of it.
+      if (
+        row.status === 1 ||
+        !tracked ||
+        limit === null ||
+        timeIsUp(row.deadlineAt)
+      ) {
         return {
           count: row.violationCount,
           limit,
@@ -676,8 +702,34 @@ export class AttemptService {
 
   /** Ends every attempt at the assessment whose time has run out. */
   async closeExpired(assessment: AssessmentRow) {
-    const cutoff = new Date(Date.now() - SUBMIT_GRACE_MS).toISOString();
-    const expired = await this.db
+    await this.closeOpen(assessment, new Date(Date.now() - SUBMIT_GRACE_MS));
+  }
+
+  /**
+   * Ends every attempt at the assessment that was started and not
+   * submitted, whatever its deadline. For an assessment about to be
+   * deleted: after that nothing reads it again, so nothing would close them.
+   */
+  async closeStarted(assessment: AssessmentRow) {
+    await this.closeOpen(assessment, null);
+  }
+
+  /**
+   * Ends the attempts of a module's assessments whose time has run out.
+   *
+   * A grade counts submitted attempts only, and an attempt left open when
+   * its time ran out is closed the next time it is read. This is that read
+   * for the grade pages, so a grade never waits on someone opening the
+   * assessment's submissions.
+   */
+  async closeExpiredInModule(moduleId: number) {
+    for (const assessment of await this.moduleAssessments(moduleId)) {
+      await this.closeExpired(assessment);
+    }
+  }
+
+  private async closeOpen(assessment: AssessmentRow, before: Date | null) {
+    const open = await this.db
       .select({ studentId: studentAssessment.studentId })
       .from(studentAssessment)
       .where(
@@ -685,10 +737,12 @@ export class AttemptService {
           eq(studentAssessment.aiAssessmentId, assessment.id),
           eq(studentAssessment.status, 0),
           isNotNull(studentAssessment.startedAt),
-          lt(studentAssessment.deadlineAt, cutoff),
+          before === null
+            ? undefined
+            : lt(studentAssessment.deadlineAt, before.toISOString()),
         ),
       );
-    for (const { studentId } of expired) {
+    for (const { studentId } of open) {
       await this.finalize(assessment, studentId, 'timer');
     }
   }
@@ -731,9 +785,7 @@ export class AttemptService {
             .orderBy(asc(aiAssessmentQuestions.position)),
       this.savedAnswers(this.db, assessmentId, studentId),
     ]);
-    const chosen = new Map(
-      answers.map((a) => [a.questionId, a.selectedOption]),
-    );
+    const recorded = new Map(answers.map((a) => [a.questionId, a]));
 
     return {
       assessmentId: assessment.id,
@@ -741,16 +793,18 @@ export class AttemptService {
       ...this.resultOf(assessment, attempt),
       questions: orderForStudent(questions, assessment.id, studentId).map(
         (q, index) => {
-          const selectedOption = chosen.get(q.questionId) ?? null;
+          const answer = recorded.get(q.questionId);
           return {
             questionId: q.questionId,
             position: index + 1,
             question: q.question,
             options: q.options,
-            selectedOption,
+            selectedOption: answer?.selectedOption ?? null,
             correctOption: q.correctOption,
-            isCorrect:
-              selectedOption !== null && selectedOption === q.correctOption,
+            // The mark recorded when the attempt was scored, so the list
+            // always adds up to the score beside it - also after a
+            // question's answer key is corrected.
+            isCorrect: answer?.isCorrect === 1,
           };
         },
       ),
@@ -834,6 +888,7 @@ export class AttemptService {
       .select({
         questionId: studentAnswers.questionId,
         selectedOption: studentAnswers.selectedOption,
+        isCorrect: studentAnswers.isCorrect,
       })
       .from(studentAnswers)
       .where(

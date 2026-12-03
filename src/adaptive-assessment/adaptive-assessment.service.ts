@@ -34,11 +34,13 @@ import {
   SettingsDto,
   UpdateDetailsDto,
 } from './dto/adaptive.dto';
+import { AttemptService } from './attempt.service';
 import { fail } from './errors';
 import { ModuleContentService } from './module-content.service';
 import { eligibilityOf, gradedChaptersOf } from './module-content.util';
-import { PoolService, lockModule } from './pool.service';
+import { PoolService, Tx, lockModule } from './pool.service';
 import {
+  LevelSignalEntry,
   TopicDistribution,
   defaultLevelSignalWeights,
   levelSignalProblems,
@@ -50,6 +52,44 @@ import {
 const DEFAULT_SIGNAL_CHAPTERS = 3;
 
 const iso = (value: string | Date) => new Date(value).toISOString();
+
+/**
+ * Whether two tables are the same, row for row.
+ *
+ * Compared field by field. The stored table comes back from the database
+ * with its keys in the database's order, not the order they were written
+ * in, so comparing the two as text would call every table changed.
+ */
+function sameTable(a: TopicDistribution[], b: TopicDistribution[] | null) {
+  return (
+    !!b &&
+    a.length === b.length &&
+    a.every(
+      (row, i) =>
+        (row.topicId ?? null) === (b[i].topicId ?? null) &&
+        row.topicName === b[i].topicName &&
+        row.easy === b[i].easy &&
+        row.medium === b[i].medium &&
+        row.hard === b[i].hard,
+    )
+  );
+}
+
+function sameSignal(
+  a: LevelSignalEntry[] | null,
+  b: LevelSignalEntry[] | null,
+) {
+  const left = a ?? [];
+  const right = b ?? [];
+  return (
+    left.length === right.length &&
+    left.every(
+      (entry, i) =>
+        entry.chapterId === right[i].chapterId &&
+        entry.weightage === right[i].weightage,
+    )
+  );
+}
 
 /**
  * An adaptive assessment from first draft to deletion: the wizard's steps,
@@ -66,6 +106,7 @@ export class AdaptiveAssessmentService {
     private readonly access: AdaptiveAccessService,
     private readonly moduleContent: ModuleContentService,
     private readonly pool: PoolService,
+    private readonly attempts: AttemptService,
   ) {}
 
   // ─── Before creating ─────────────────────────────────────────────────
@@ -182,36 +223,36 @@ export class AdaptiveAssessmentService {
   }
 
   async updateDetails(id: number, dto: UpdateDetailsDto, caller: Caller) {
-    const assessment = await this.access.assessmentFor(id, caller);
-    this.assertEditable(assessment);
-
-    const resized =
-      dto.questionsPerSet !== undefined &&
-      dto.questionsPerSet !== assessment.totalNumberOfQuestions;
-    const [updated] = await this.db
-      .update(aiAssessment)
-      .set({
-        ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
-        ...(dto.objective !== undefined
-          ? { objective: dto.objective.trim() }
-          : {}),
-        ...(dto.expectedOutcomes !== undefined
-          ? { expectedOutcomes: dto.expectedOutcomes.trim() }
-          : {}),
-        ...(resized
-          ? {
-              totalNumberOfQuestions: dto.questionsPerSet,
-              totalQuestionsWithBuffer: Math.floor(dto.questionsPerSet! * 2.25),
-              // Sets built for the old size are no longer the assessment.
-              ...(assessment.poolStatus === 'built'
-                ? { poolStatus: 'stale' }
-                : {}),
-            }
-          : {}),
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(aiAssessment.id, assessment.id))
-      .returning();
+    const updated = await this.editing(id, caller, async (tx, assessment) => {
+      const resized =
+        dto.questionsPerSet !== undefined &&
+        dto.questionsPerSet !== assessment.totalNumberOfQuestions;
+      const [row] = await tx
+        .update(aiAssessment)
+        .set({
+          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+          ...(dto.objective !== undefined
+            ? { objective: dto.objective.trim() }
+            : {}),
+          ...(dto.expectedOutcomes !== undefined
+            ? { expectedOutcomes: dto.expectedOutcomes.trim() }
+            : {}),
+          ...(resized
+            ? {
+                totalNumberOfQuestions: dto.questionsPerSet,
+                totalQuestionsWithBuffer: Math.floor(
+                  dto.questionsPerSet! * 2.25,
+                ),
+                // Sets built for the old size are no longer the assessment.
+                ...this.outdated(assessment),
+              }
+            : {}),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(aiAssessment.id, assessment.id))
+        .returning();
+      return row;
+    });
     return this.detail(updated, caller);
   }
 
@@ -249,43 +290,40 @@ export class AdaptiveAssessmentService {
    * would catch it before a student is given a set by it.
    */
   async saveBlueprint(id: number, dto: SaveBlueprintDto, caller: Caller) {
-    const assessment = await this.access.assessmentFor(id, caller);
-    this.assertEditable(assessment);
-
     const distribution = await this.namedDistribution(dto.distribution, caller);
     const levelSignal = dto.levelSignal?.length ? dto.levelSignal : null;
-    if (!assessment.isBaseline || levelSignal) {
-      await this.assertLevelSignal(assessment, levelSignal ?? []);
-    }
 
-    const unchanged =
-      JSON.stringify(distribution) ===
-        JSON.stringify(assessment.questionDistribution ?? null) &&
-      JSON.stringify(levelSignal) ===
-        JSON.stringify(assessment.levelSignal ?? null);
-    const [updated] = await this.db
-      .update(aiAssessment)
-      .set({
-        poolTopics: distribution.map((d) => ({
-          id: d.topicId as number,
-          name: d.topicName,
-        })),
-        questionDistribution: distribution.map((d) => ({
-          topicId: d.topicId ?? null,
-          topicName: d.topicName,
-          easy: d.easy,
-          medium: d.medium,
-          hard: d.hard,
-        })),
-        levelSignal,
-        wizardStep: Math.max(assessment.wizardStep ?? 1, 2),
-        ...(assessment.poolStatus === 'built' && !unchanged
-          ? { poolStatus: 'stale' }
-          : {}),
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(aiAssessment.id, assessment.id))
-      .returning();
+    const updated = await this.editing(id, caller, async (tx, assessment) => {
+      if (!assessment.isBaseline || levelSignal) {
+        await this.assertLevelSignal(assessment, levelSignal ?? []);
+      }
+
+      const unchanged =
+        sameTable(distribution, assessment.questionDistribution ?? null) &&
+        sameSignal(levelSignal, assessment.levelSignal ?? null);
+      const [row] = await tx
+        .update(aiAssessment)
+        .set({
+          poolTopics: distribution.map((d) => ({
+            id: d.topicId as number,
+            name: d.topicName,
+          })),
+          questionDistribution: distribution.map((d) => ({
+            topicId: d.topicId ?? null,
+            topicName: d.topicName,
+            easy: d.easy,
+            medium: d.medium,
+            hard: d.hard,
+          })),
+          levelSignal,
+          wizardStep: Math.max(assessment.wizardStep ?? 1, 2),
+          ...(unchanged ? {} : this.outdated(assessment)),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(aiAssessment.id, assessment.id))
+        .returning();
+      return row;
+    });
 
     return {
       assessment: await this.detail(updated, caller),
@@ -296,9 +334,11 @@ export class AdaptiveAssessmentService {
   // ─── Steps 3 and 4: build, review ────────────────────────────────────
 
   async buildPool(id: number, caller: Caller) {
-    const assessment = await this.access.assessmentFor(id, caller);
-    this.assertEditable(assessment);
-    return this.pool.build(assessment, caller.orgId);
+    // Built from the table as it stands under the lock, not as it stood
+    // when the request arrived: a table saved in between is the one built.
+    return this.editing(id, caller, (tx, assessment) =>
+      this.pool.build(tx, assessment, caller.orgId),
+    );
   }
 
   async sets(id: number, caller: Caller) {
@@ -308,9 +348,6 @@ export class AdaptiveAssessmentService {
   // ─── Step 5: settings ────────────────────────────────────────────────
 
   async updateSettings(id: number, dto: SettingsDto, caller: Caller) {
-    const assessment = await this.access.assessmentFor(id, caller);
-    this.assertEditable(assessment);
-
     const tracked = dto.proctoring.copyPaste || dto.proctoring.tabChange;
     if (tracked && dto.proctoring.maxViolations === undefined) {
       throw fail(
@@ -321,20 +358,23 @@ export class AdaptiveAssessmentService {
       );
     }
 
-    const [updated] = await this.db
-      .update(aiAssessment)
-      .set({
-        passingPercentage: dto.passingPercentage,
-        timeLimitMinutes: dto.timeLimitMinutes,
-        proctorCopyPaste: dto.proctoring.copyPaste,
-        proctorTabChange: dto.proctoring.tabChange,
-        // With nothing tracked there are no violations to count.
-        maxViolations: tracked ? dto.proctoring.maxViolations! : null,
-        wizardStep: Math.max(assessment.wizardStep ?? 1, 5),
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(aiAssessment.id, assessment.id))
-      .returning();
+    const updated = await this.editing(id, caller, async (tx, assessment) => {
+      const [row] = await tx
+        .update(aiAssessment)
+        .set({
+          passingPercentage: dto.passingPercentage,
+          timeLimitMinutes: dto.timeLimitMinutes,
+          proctorCopyPaste: dto.proctoring.copyPaste,
+          proctorTabChange: dto.proctoring.tabChange,
+          // With nothing tracked there are no violations to count.
+          maxViolations: tracked ? dto.proctoring.maxViolations! : null,
+          wizardStep: Math.max(assessment.wizardStep ?? 1, 5),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(aiAssessment.id, assessment.id))
+        .returning();
+      return row;
+    });
     return this.detail(updated, caller);
   }
 
@@ -350,108 +390,109 @@ export class AdaptiveAssessmentService {
    * is the one students see.
    */
   async publish(id: number, dto: PublishDto, caller: Caller) {
-    const assessment = await this.access.assessmentFor(id, caller);
-    this.assertEditable(assessment);
+    const updated = await this.editing(id, caller, async (tx, assessment) => {
+      const now = new Date();
+      const saved = {
+        savedBy: caller.userId,
+        savedAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+      };
 
-    const now = new Date();
-    const saved = {
-      savedBy: caller.userId,
-      savedAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-    };
+      if (dto.mode === 'draft') {
+        const [row] = await tx
+          .update(aiAssessment)
+          .set({
+            ...saved,
+            status: 'draft',
+            startDatetime: null,
+            endDatetime: null,
+            publishedAt: null,
+          })
+          .where(eq(aiAssessment.id, assessment.id))
+          .returning();
+        return row;
+      }
 
-    if (dto.mode === 'draft') {
-      const [updated] = await this.db
+      if (assessment.poolStatus !== 'built') {
+        throw fail(
+          409,
+          'POOL_NOT_BUILT',
+          assessment.poolStatus === 'stale'
+            ? 'The assessment changed after its sets were built. Build the pool again before publishing.'
+            : 'Build the pool before publishing.',
+          { poolStatus: assessment.poolStatus },
+        );
+      }
+      const missing = missingSettings(assessment);
+      if (missing.length > 0) {
+        throw fail(
+          409,
+          'SETTINGS_INCOMPLETE',
+          'Complete the settings before publishing.',
+          { missing },
+        );
+      }
+      const problem = scheduleProblem(
+        dto.mode,
+        dto.startDatetime,
+        dto.endDatetime,
+        now,
+      );
+      if (problem) throw fail(400, problem.code, problem.message);
+
+      const [row] = await tx
         .update(aiAssessment)
         .set({
           ...saved,
-          status: 'draft',
-          startDatetime: null,
-          endDatetime: null,
-          publishedAt: null,
+          wizardStep: 6,
+          endDatetime: dto.endDatetime ? iso(dto.endDatetime) : null,
+          ...(dto.mode === 'now'
+            ? {
+                status: 'published',
+                startDatetime: now.toISOString(),
+                publishedAt: now.toISOString(),
+              }
+            : {
+                status: 'scheduled',
+                startDatetime: iso(dto.startDatetime!),
+                publishedAt: null,
+              }),
         })
         .where(eq(aiAssessment.id, assessment.id))
         .returning();
-      return this.detail(updated, caller);
-    }
-
-    if (assessment.poolStatus !== 'built') {
-      throw fail(
-        409,
-        'POOL_NOT_BUILT',
-        assessment.poolStatus === 'stale'
-          ? 'The assessment changed after its sets were built. Build the pool again before publishing.'
-          : 'Build the pool before publishing.',
-        { poolStatus: assessment.poolStatus },
-      );
-    }
-    const missing = missingSettings(assessment);
-    if (missing.length > 0) {
-      throw fail(
-        409,
-        'SETTINGS_INCOMPLETE',
-        'Complete the settings before publishing.',
-        { missing },
-      );
-    }
-    const problem = scheduleProblem(
-      dto.mode,
-      dto.startDatetime,
-      dto.endDatetime,
-      now,
-    );
-    if (problem) throw fail(400, problem.code, problem.message);
-
-    const [updated] = await this.db
-      .update(aiAssessment)
-      .set({
-        ...saved,
-        wizardStep: 6,
-        endDatetime: dto.endDatetime ? iso(dto.endDatetime) : null,
-        ...(dto.mode === 'now'
-          ? {
-              status: 'published',
-              startDatetime: now.toISOString(),
-              publishedAt: now.toISOString(),
-            }
-          : {
-              status: 'scheduled',
-              startDatetime: iso(dto.startDatetime!),
-              publishedAt: null,
-            }),
-      })
-      .where(eq(aiAssessment.id, assessment.id))
-      .returning();
+      return row;
+    });
     return this.detail(updated, caller);
   }
 
   /** "Change schedule": allowed until the assessment goes live. */
   async changeSchedule(id: number, dto: ChangeScheduleDto, caller: Caller) {
-    const assessment = await this.access.assessmentFor(id, caller);
-    this.assertEditable(assessment);
-    if (assessment.status !== 'scheduled') {
-      throw fail(
-        409,
-        'NOT_SCHEDULED',
-        'Only a scheduled assessment has a schedule to change.',
+    const updated = await this.editing(id, caller, async (tx, assessment) => {
+      if (assessment.status !== 'scheduled') {
+        throw fail(
+          409,
+          'NOT_SCHEDULED',
+          'Only a scheduled assessment has a schedule to change.',
+        );
+      }
+      const problem = scheduleProblem(
+        'schedule',
+        dto.startDatetime,
+        dto.endDatetime,
       );
-    }
-    const problem = scheduleProblem(
-      'schedule',
-      dto.startDatetime,
-      dto.endDatetime,
-    );
-    if (problem) throw fail(400, problem.code, problem.message);
+      if (problem) throw fail(400, problem.code, problem.message);
 
-    const [updated] = await this.db
-      .update(aiAssessment)
-      .set({
-        startDatetime: iso(dto.startDatetime),
-        endDatetime: iso(dto.endDatetime),
-        updatedAt: new Date().toISOString(),
-      })
-      .where(eq(aiAssessment.id, assessment.id))
-      .returning();
+      const [row] = await tx
+        .update(aiAssessment)
+        .set({
+          startDatetime: iso(dto.startDatetime),
+          endDatetime: iso(dto.endDatetime),
+          updatedAt: new Date().toISOString(),
+        })
+        .where(eq(aiAssessment.id, assessment.id))
+        .returning();
+      return row;
+    });
     return this.detail(updated, caller);
   }
 
@@ -555,6 +596,11 @@ export class AdaptiveAssessmentService {
       );
     }
 
+    // Once deleted, nothing reads this assessment again, so an attempt a
+    // student started and never submitted is scored now, from what they
+    // saved. Left open, it would never count toward their module grade.
+    await this.attempts.closeStarted(assessment);
+
     const [{ count }] = await this.db
       .select({ count: sql<number>`count(*)::int` })
       .from(studentAssessment)
@@ -582,6 +628,49 @@ export class AdaptiveAssessmentService {
   }
 
   // ─── Shared ──────────────────────────────────────────────────────────
+
+  /**
+   * Runs an edit against the assessment as it is at this moment.
+   *
+   * The row is locked for the length of the edit, so two edits of one
+   * assessment - or an edit and a build - take turns. Each decides from
+   * what the other left, never from a row the other is about to change.
+   */
+  private editing<T>(
+    id: number,
+    caller: Caller,
+    edit: (tx: Tx, assessment: AssessmentRow) => Promise<T>,
+  ): Promise<T> {
+    return this.db.transaction(async (tx) => {
+      const assessment = await this.access.assessmentForEdit(tx, id, caller);
+      this.assertEditable(assessment);
+      return edit(tx, assessment);
+    });
+  }
+
+  /**
+   * What an edit sets when it makes built sets out of date.
+   *
+   * The sets are marked stale. A scheduled assessment also returns to
+   * draft: it was scheduled on the strength of sets that are no longer its
+   * own, and left alone it would open with them and then be locked. The
+   * pool is built again and it is published again, as when it was first
+   * scheduled.
+   */
+  private outdated(assessment: AssessmentRow) {
+    if (assessment.poolStatus !== 'built') return {};
+    return {
+      poolStatus: 'stale',
+      ...(assessment.status === 'draft'
+        ? {}
+        : {
+            status: 'draft',
+            startDatetime: null,
+            endDatetime: null,
+            publishedAt: null,
+          }),
+    };
+  }
 
   /** Refuses an edit once the assessment is live: students are on its sets. */
   private assertEditable(assessment: AssessmentRow) {

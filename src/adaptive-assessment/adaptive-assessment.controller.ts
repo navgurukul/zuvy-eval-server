@@ -10,6 +10,7 @@ import {
   Put,
   Req,
   UseGuards,
+  UseInterceptors,
   UsePipes,
 } from '@nestjs/common';
 import {
@@ -33,13 +34,14 @@ import {
   SettingsDto,
   UpdateDetailsDto,
 } from './dto/adaptive.dto';
-import { adaptiveValidationPipe, fail } from './errors';
+import { MAX_ID, adaptiveValidationPipe, fail } from './errors';
+import { IsoTimesInterceptor } from './iso-times.interceptor';
 import { ReportsService } from './reports.service';
 
 /** A positive whole number from the path, or a 400 that names it. */
 export function idParam(value: string, name: string): number {
   const id = Number(value);
-  if (!Number.isInteger(id) || id <= 0) {
+  if (!Number.isInteger(id) || id <= 0 || id > MAX_ID) {
     throw fail(
       400,
       'VALIDATION_FAILED',
@@ -69,6 +71,7 @@ export function idParam(value: string, name: string): number {
   description: 'Super admin only: the organization to act in.',
 })
 @UseGuards(JwtAuthGuard, StaffGuard)
+@UseInterceptors(IsoTimesInterceptor)
 @UsePipes(adaptiveValidationPipe())
 @Controller('adaptive-assessment')
 export class AdaptiveAssessmentController {

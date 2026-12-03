@@ -1,4 +1,9 @@
-import { Candidate, assignQuestions, cellKey } from './pool-builder.util';
+import {
+  Candidate,
+  assignQuestions,
+  cellKey,
+  mixProblems,
+} from './pool-builder.util';
 import {
   ADAPTIVE_SETS,
   BASELINE_SET,
@@ -270,5 +275,72 @@ describe('assignQuestions for a Baseline', () => {
   it('needs only the 20 questions of the table, not 80', () => {
     expect(plan.poolSize).toBe(20);
     expect(plan.cells.reduce((sum, c) => sum + c.needs, 0)).toBe(20);
+  });
+});
+
+describe('checking the mix of what was built', () => {
+  const plan = planPool(TABLE, 20, 6);
+  const bank = bankFor(plan.cells);
+  const { placed } = assignQuestions(plan.cells, bank, ADAPTIVE_SETS);
+
+  it('finds nothing wrong with sets built from a table', () => {
+    expect(mixProblems(plan.cells, bank, ADAPTIVE_SETS, placed)).toEqual([]);
+  });
+
+  it('finds nothing wrong with the one set of a Baseline', () => {
+    const one = planPool(TABLE, 20, 1);
+    const oneBank = bankFor(one.cells);
+    const built = assignQuestions(one.cells, oneBank, [BASELINE_SET]);
+
+    expect(
+      mixProblems(one.cells, oneBank, [BASELINE_SET], built.placed),
+    ).toEqual([]);
+  });
+
+  it('names a set that is a question short of the table', () => {
+    const lastOfSetOne = placed.filter((p) => p.setIndex === 1).at(-1)!;
+    const short = placed.filter((p) => p !== lastOfSetOne);
+
+    const problems = mixProblems(plan.cells, bank, ADAPTIVE_SETS, short);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(
+      /^Set A\+ has \d+ question\(s\) of .* where the table says \d+\.$/,
+    );
+  });
+
+  it('names a set that holds a question twice', () => {
+    const first = placed.find((p) => p.setIndex === 3 && !p.isCommon)!;
+    const twice = [...placed, { ...first, position: 21 }];
+
+    const problems = mixProblems(plan.cells, bank, ADAPTIVE_SETS, twice);
+
+    expect(problems[0]).toBe('Set B holds a question more than once.');
+  });
+
+  it('catches two topics of one name, which would fill a set from one pile twice', () => {
+    // Both rows read the same questions: each cell looks fully stocked, and
+    // the same questions are then placed for both.
+    const twins: TopicDistribution[] = [
+      { topicName: 'Wug', easy: 3, medium: 0, hard: 0 },
+      { topicName: 'wug', easy: 2, medium: 0, hard: 0 },
+    ];
+    const twinPlan = planPool(twins, 5, 1);
+    const pile = new Map<string, Candidate[]>([
+      [
+        cellKey('Wug', 'easy'),
+        Array.from({ length: 5 }, (_, i) => ({
+          id: i + 1,
+          levelId: null,
+          usedElsewhere: false,
+        })),
+      ],
+    ]);
+    const built = assignQuestions(twinPlan.cells, pile, [BASELINE_SET]);
+
+    expect(built.shortages).toEqual([]);
+    expect(
+      mixProblems(twinPlan.cells, pile, [BASELINE_SET], built.placed),
+    ).toContain('The set holds a question more than once.');
   });
 });

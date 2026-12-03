@@ -1,6 +1,13 @@
 import { HttpException, ValidationError, ValidationPipe } from '@nestjs/common';
 
 /**
+ * The largest id a row can have: ids are 32-bit integers in the database.
+ * A larger number in a path or a body is refused as not valid, rather than
+ * reaching the database and failing there.
+ */
+export const MAX_ID = 2147483647;
+
+/**
  * A refusal the client can tell apart from every other refusal.
  *
  * The redesigned screens react differently to different failures: a

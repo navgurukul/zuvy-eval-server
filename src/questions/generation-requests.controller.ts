@@ -6,6 +6,7 @@ import {
   Post,
   Req,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -15,6 +16,7 @@ import {
 } from '@nestjs/swagger';
 import { AdaptiveAccessService } from 'src/adaptive-assessment/adaptive-access.service';
 import { idParam } from 'src/adaptive-assessment/adaptive-assessment.controller';
+import { IsoTimesInterceptor } from 'src/adaptive-assessment/iso-times.interceptor';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { StaffGuard } from 'src/auth/staff.guard';
 import { GenerationRequestsService } from './generation-requests.service';
@@ -35,6 +37,7 @@ import { QuestionsService } from './questions.service';
   description: 'Super admin only: the organization to act in.',
 })
 @UseGuards(JwtAuthGuard, StaffGuard)
+@UseInterceptors(IsoTimesInterceptor)
 @Controller('questions/generation-requests')
 export class GenerationRequestsController {
   constructor(

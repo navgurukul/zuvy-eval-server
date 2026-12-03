@@ -6,7 +6,7 @@ import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { AssessmentRow } from './adaptive-access.service';
 import { AttemptRow, AttemptService } from './attempt.service';
 import { AdaptiveError } from './errors';
-import { fakeDb, written } from './testing/fake-db';
+import { fakeDb, valuesIn, written } from './testing/fake-db';
 
 /**
  * A student's attempt, with the database replaced by a stand-in that answers
@@ -362,8 +362,8 @@ describe('saving an answer', () => {
   });
 
   it('refuses after the deadline, and closes the attempt', async () => {
-    const { service, attemptWrites } = build(
-      [[LIVE], [TIME_UP], [TIME_UP], SET, [], BANDS, [SUBMITTED]],
+    const { service, log, attemptWrites } = build(
+      [[LIVE], [TIME_UP], SET, [], BANDS],
       { row: TIME_UP },
     );
 
@@ -374,6 +374,38 @@ describe('saving an answer', () => {
       status: 1,
       submissionType: 'timer',
     });
+    // The answer that came too late is not among those scored.
+    expect(
+      written(log.inserts, studentAnswers)[0].every(
+        (row: { selectedOption: number | null }) => row.selectedOption === null,
+      ),
+    ).toBe(true);
+  });
+
+  it('refuses just after the deadline, but leaves the attempt open for a submit on its way', async () => {
+    // One second late. A submit sent at 0:00 is allowed thirty; closing the
+    // attempt here would throw away the answers it carries.
+    const justLate = { ...RUNNING, deadlineAt: ago(1000) } as AttemptRow;
+    const { service, log } = build([[LIVE], [justLate]], { row: justLate });
+
+    expect(await codeOf(service.saveAnswer(15, 103, 1, STUDENT))).toBe(
+      'ATTEMPT_TIME_UP',
+    );
+    expect(log.inserts).toHaveLength(0);
+    expect(log.updates).toHaveLength(0);
+  });
+
+  it('takes the attempt lock, so it cannot slip between a submit and its scoring', async () => {
+    const { service, log } = build([
+      [LIVE],
+      [RUNNING],
+      [{ id: 1 }],
+      [{ count: 7 }],
+    ]);
+
+    await service.saveAnswer(15, 103, 2, STUDENT);
+
+    expect(log.rowLocks).toBe(1);
   });
 
   it('refuses before the attempt has started and after it is submitted', async () => {
@@ -450,6 +482,22 @@ describe('proctoring violations', () => {
       autoSubmitted: false,
     });
     expect(log.inserts).toHaveLength(0);
+  });
+
+  it('does not count a violation after the time is up', async () => {
+    // The attempt has not been closed yet, but it is over.
+    const two = { ...TIME_UP, violationCount: 2 } as AttemptRow;
+    const { service, log } = build([[LIVE], [two]], { row: two });
+
+    const result = await service.violation(15, 'tab_change', STUDENT);
+
+    expect(result).toMatchObject({
+      count: 2,
+      counted: false,
+      autoSubmitted: false,
+    });
+    expect(log.inserts).toHaveLength(0);
+    expect(log.updates).toHaveLength(0);
   });
 
   it('ignores a violation after the attempt is submitted', async () => {
@@ -583,7 +631,77 @@ describe('submitting', () => {
   });
 });
 
+describe('closing what students left open', () => {
+  const open = [{ studentId: 501 }, { studentId: 502 }];
+  const closing = (studentId: number) => [
+    [{ ...TIME_UP, studentId }],
+    SET,
+    [],
+    BANDS,
+    [{ ...SUBMITTED, studentId }],
+  ];
+
+  it('before a delete, closes every started attempt whatever its deadline', async () => {
+    const { service, log, attemptWrites } = build(
+      [open, ...closing(501), ...closing(502)],
+      { row: TIME_UP },
+    );
+
+    await service.closeStarted(LIVE);
+
+    expect(attemptWrites()).toHaveLength(2);
+    expect(attemptWrites()[0]).toMatchObject({
+      status: 1,
+      submissionType: 'timer',
+    });
+    // No deadline in the condition: the assessment, open, started.
+    expect(valuesIn(log.conditions[0])).toEqual([15, 0]);
+  });
+
+  it('for a report, closes only attempts past their deadline and its grace', async () => {
+    const { service, log } = build([[]]);
+
+    await service.closeExpired(LIVE);
+
+    const values = valuesIn(log.conditions[0]);
+    expect(values.slice(0, 2)).toEqual([15, 0]);
+    const cutoff = new Date(values[2] as string).getTime();
+    expect(Date.now() - cutoff).toBeGreaterThanOrEqual(30 * 1000);
+    expect(Date.now() - cutoff).toBeLessThan(35 * 1000);
+  });
+
+  it('for a grade, looks at every assessment of the module', async () => {
+    const other = { ...LIVE, id: 16 };
+    const { service, log } = build([[LIVE, other], [], []]);
+
+    await service.closeExpiredInModule(896);
+
+    expect(valuesIn(log.conditions[1])[0]).toBe(15);
+    expect(valuesIn(log.conditions[2])[0]).toBe(16);
+  });
+});
+
 describe('the result', () => {
+  it('shows the marks as they were recorded, not as the answer key reads now', async () => {
+    // Question 100 was marked wrong when the attempt was scored. Its answer
+    // key has since been corrected to the option the student chose; the
+    // list must still add up to the score beside it.
+    const { service } = build([
+      [LIVE],
+      [SUBMITTED],
+      QUESTIONS.map((q) => ({ ...q, correctOption: 1 })),
+      [{ questionId: 100, selectedOption: 1, isCorrect: 0 }],
+    ]);
+
+    const result = await service.result(15, STUDENT);
+
+    expect(result.questions.find((q) => q.questionId === 100)).toMatchObject({
+      selectedOption: 1,
+      correctOption: 1,
+      isCorrect: false,
+    });
+  });
+
   it('is not given before the student submits', async () => {
     const { service } = build([[LIVE], [RUNNING]]);
 
@@ -599,8 +717,8 @@ describe('the result', () => {
       [SUBMITTED],
       withAnswers,
       [
-        { questionId: 100, selectedOption: 1 },
-        { questionId: 101, selectedOption: 3 },
+        { questionId: 100, selectedOption: 1, isCorrect: 1 },
+        { questionId: 101, selectedOption: 3, isCorrect: 0 },
       ],
     ]);
 

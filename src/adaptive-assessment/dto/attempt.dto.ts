@@ -4,16 +4,19 @@ import {
   IsIn,
   IsInt,
   IsOptional,
+  Max,
   Min,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
+import { MAX_ID } from '../errors';
 
 /** "Save & Next": the option chosen, or null to clear the answer. */
 export class SaveAnswerDto {
   @ValidateIf((dto) => dto.selectedOption !== null)
   @IsInt()
   @Min(1)
+  @Max(MAX_ID)
   selectedOption: number | null;
 }
 
@@ -25,12 +28,14 @@ export class ViolationDto {
 export class SubmittedAnswerDto {
   @IsInt()
   @Min(1)
+  @Max(MAX_ID)
   questionId: number;
 
   @IsOptional()
   @ValidateIf((dto) => dto.selectedOption !== null)
   @IsInt()
   @Min(1)
+  @Max(MAX_ID)
   selectedOption?: number | null;
 }
 

@@ -21,6 +21,9 @@ type RequestLike = {
 
 export type AssessmentRow = typeof aiAssessment.$inferSelect;
 
+/** The database, or a transaction on it: anything that can read. */
+type Reader = Pick<NodePgDatabase, 'select'>;
+
 function positiveInt(value: unknown): number | null {
   if (value === null || value === undefined || value === '') return null;
   const n = Number(value);
@@ -104,7 +107,31 @@ export class AdaptiveAccessService {
 
   /** The assessment, if it exists, is not deleted, and the caller's org owns it. */
   async assessmentFor(id: number, caller: Caller): Promise<AssessmentRow> {
-    const [row] = await this.db
+    return this.owned(await this.withOrg(this.db, id), caller);
+  }
+
+  /**
+   * The same assessment, read inside a transaction and locked until it
+   * ends.
+   *
+   * For an edit that decides from what it reads - whether the sets are
+   * built, whether it is scheduled - and then writes. Two such edits of one
+   * assessment, or an edit and a build, take turns, so neither can decide
+   * from a row the other is about to change.
+   */
+  async assessmentForEdit(
+    tx: Reader,
+    id: number,
+    caller: Caller,
+  ): Promise<AssessmentRow> {
+    return this.owned(
+      await this.withOrg(tx, id).for('update', { of: aiAssessment }),
+      caller,
+    );
+  }
+
+  private withOrg(db: Reader, id: number) {
+    return db
       .select({
         assessment: aiAssessment,
         orgId: zuvyBootcampsRO.organizationId,
@@ -116,6 +143,13 @@ export class AdaptiveAccessService {
       )
       .where(and(eq(aiAssessment.id, id), isNull(aiAssessment.deletedAt)))
       .limit(1);
+  }
+
+  private owned(
+    rows: Array<{ assessment: AssessmentRow; orgId: number | null }>,
+    caller: Caller,
+  ): AssessmentRow {
+    const [row] = rows;
 
     if (!row) {
       throw fail(

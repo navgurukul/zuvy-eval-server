@@ -10,7 +10,12 @@ import { topic } from 'src/topic/db/topic.schema';
 import { topicNameKey } from 'src/topic/topic-name.util';
 import { AssessmentRow } from './adaptive-access.service';
 import { fail } from './errors';
-import { Candidate, assignQuestions, cellKey } from './pool-builder.util';
+import {
+  Candidate,
+  assignQuestions,
+  cellKey,
+  mixProblems,
+} from './pool-builder.util';
 import {
   ADAPTIVE_SETS,
   BASELINE_SET,
@@ -97,6 +102,23 @@ export class PoolService {
         `Topic ${missing.join(', ')} is not in your organization's topic list.`,
         { topicIds: missing },
       );
+    }
+    // Questions belong to a topic by its name, so two topics of one name
+    // are one pile of questions asked for twice: each row would look fully
+    // stocked and the sets could not be built from them.
+    const seen = new Map<string, number>();
+    for (const id of ids) {
+      const key = topicNameKey(byId.get(id)!);
+      const other = seen.get(key);
+      if (other !== undefined) {
+        throw fail(
+          400,
+          'TOPIC_REPEATED',
+          `Topics ${other} and ${id} are both named "${byId.get(id)}". Choose one of them.`,
+          { topicIds: [other, id] },
+        );
+      }
+      seen.set(key, id);
     }
     return ids.map((id) => ({ topicId: id, topicName: byId.get(id)! }));
   }
@@ -217,8 +239,9 @@ export class PoolService {
   /**
    * Builds the assessment's sets from its saved table.
    *
-   * Everything happens in one transaction, so an assessment has its old sets
-   * or its new ones and never half of each. Builds in one module take turns:
+   * Everything happens in the caller's transaction, which holds the lock on
+   * the assessment, so an assessment has its old sets or its new ones and
+   * never half of each. Builds in one module take turns:
    * each prefers questions no other assessment in the module uses, and two
    * running at once would each miss what the other was about to take.
    *
@@ -226,7 +249,7 @@ export class PoolService {
    * trusting the check the wizard showed: a question may have been removed
    * since.
    */
-  async build(assessment: AssessmentRow, orgId: number) {
+  async build(tx: Tx, assessment: AssessmentRow, orgId: number) {
     const distribution = assessment.questionDistribution ?? [];
     if (distribution.length === 0) {
       throw fail(
@@ -257,95 +280,101 @@ export class PoolService {
       }
     }
 
-    return this.db.transaction(async (tx) => {
-      await lockModule(tx, assessment.moduleId);
+    await lockModule(tx, assessment.moduleId);
 
-      const { placed, shortages } = assignQuestions(
-        plan.cells,
-        await this.candidates(tx, assessment, orgId, distribution),
-        setDefs,
+    const candidates = await this.candidates(
+      tx,
+      assessment,
+      orgId,
+      distribution,
+    );
+    const { placed, shortages } = assignQuestions(
+      plan.cells,
+      candidates,
+      setDefs,
+    );
+    if (shortages.length > 0) {
+      throw fail(409, 'POOL_SHORT', 'Not enough questions to build the sets.', {
+        shortages,
+        totalShort: shortages.reduce((sum, s) => sum + s.short, 0),
+      });
+    }
+
+    // "Checking difficulty mix per set": every set must hold the table's
+    // count for each topic and difficulty, and no question twice.
+    const problems = mixProblems(plan.cells, candidates, setDefs, placed);
+    if (problems.length > 0) {
+      throw fail(409, 'POOL_MIX_MISMATCH', problems[0], { problems });
+    }
+
+    const oldSets = await tx
+      .select({ id: aiAssessmentQuestionSets.id })
+      .from(aiAssessmentQuestionSets)
+      .where(eq(aiAssessmentQuestionSets.aiAssessmentId, assessment.id));
+    if (oldSets.length > 0) {
+      await tx.delete(aiAssessmentQuestions).where(
+        inArray(
+          aiAssessmentQuestions.questionSetId,
+          oldSets.map((s) => s.id),
+        ),
       );
-      if (shortages.length > 0) {
-        throw fail(
-          409,
-          'POOL_SHORT',
-          'Not enough questions to build the sets.',
-          {
-            shortages,
-            totalShort: shortages.reduce((sum, s) => sum + s.short, 0),
-          },
-        );
-      }
-
-      const oldSets = await tx
-        .select({ id: aiAssessmentQuestionSets.id })
-        .from(aiAssessmentQuestionSets)
-        .where(eq(aiAssessmentQuestionSets.aiAssessmentId, assessment.id));
-      if (oldSets.length > 0) {
-        await tx.delete(aiAssessmentQuestions).where(
-          inArray(
-            aiAssessmentQuestions.questionSetId,
-            oldSets.map((s) => s.id),
-          ),
-        );
-        await tx
-          .delete(aiAssessmentQuestionSets)
-          .where(eq(aiAssessmentQuestionSets.aiAssessmentId, assessment.id));
-      }
-
-      // Inserted in order, so the ids rise from A+ to E as the design shows
-      // them ("Set #61 to #66 (A+ to E)").
-      const sets = await tx
-        .insert(aiAssessmentQuestionSets)
-        .values(
-          setDefs.map((s) => ({
-            aiAssessmentId: assessment.id,
-            setIndex: s.setIndex,
-            label: s.label,
-            levelCode: s.levelCode,
-            status: 'generated',
-          })),
-        )
-        .returning({
-          id: aiAssessmentQuestionSets.id,
-          setIndex: aiAssessmentQuestionSets.setIndex,
-          levelCode: aiAssessmentQuestionSets.levelCode,
-        });
-      const setIdByIndex = new Map(sets.map((s) => [s.setIndex, s.id]));
-
-      await tx.insert(aiAssessmentQuestions).values(
-        placed.map((p) => ({
-          questionSetId: setIdByIndex.get(p.setIndex)!,
-          questionId: p.questionId,
-          isCommon: p.isCommon,
-          position: p.position,
-        })),
-      );
-
-      const now = new Date().toISOString();
       await tx
-        .update(aiAssessment)
-        .set({
-          poolStatus: 'built',
-          poolBuiltAt: now,
-          wizardStep: Math.max(assessment.wizardStep ?? 1, 4),
-          updatedAt: now,
-        })
-        .where(eq(aiAssessment.id, assessment.id));
+        .delete(aiAssessmentQuestionSets)
+        .where(eq(aiAssessmentQuestionSets.aiAssessmentId, assessment.id));
+    }
 
-      return {
-        assessmentId: assessment.id,
-        // The three lines of the "Building your question pool" screen.
-        steps: [
-          { key: 'common_picked', done: true, count: plan.common },
-          { key: 'unique_assigned', done: true, perSet: plan.unique },
-          { key: 'mix_checked', done: true, mixPerSet: plan.mixPerSet },
-        ],
-        sets: [...sets]
-          .sort((a, b) => a.setIndex - b.setIndex)
-          .map((s) => ({ id: s.id, levelCode: s.levelCode })),
-      };
-    });
+    // Inserted in order, so the ids rise from A+ to E as the design shows
+    // them ("Set #61 to #66 (A+ to E)").
+    const sets = await tx
+      .insert(aiAssessmentQuestionSets)
+      .values(
+        setDefs.map((s) => ({
+          aiAssessmentId: assessment.id,
+          setIndex: s.setIndex,
+          label: s.label,
+          levelCode: s.levelCode,
+          status: 'generated',
+        })),
+      )
+      .returning({
+        id: aiAssessmentQuestionSets.id,
+        setIndex: aiAssessmentQuestionSets.setIndex,
+        levelCode: aiAssessmentQuestionSets.levelCode,
+      });
+    const setIdByIndex = new Map(sets.map((s) => [s.setIndex, s.id]));
+
+    await tx.insert(aiAssessmentQuestions).values(
+      placed.map((p) => ({
+        questionSetId: setIdByIndex.get(p.setIndex)!,
+        questionId: p.questionId,
+        isCommon: p.isCommon,
+        position: p.position,
+      })),
+    );
+
+    const now = new Date().toISOString();
+    await tx
+      .update(aiAssessment)
+      .set({
+        poolStatus: 'built',
+        poolBuiltAt: now,
+        wizardStep: Math.max(assessment.wizardStep ?? 1, 4),
+        updatedAt: now,
+      })
+      .where(eq(aiAssessment.id, assessment.id));
+
+    return {
+      assessmentId: assessment.id,
+      // The three lines of the "Building your question pool" screen.
+      steps: [
+        { key: 'common_picked', done: true, count: plan.common },
+        { key: 'unique_assigned', done: true, perSet: plan.unique },
+        { key: 'mix_checked', done: true, mixPerSet: plan.mixPerSet },
+      ],
+      sets: [...sets]
+        .sort((a, b) => a.setIndex - b.setIndex)
+        .map((s) => ({ id: s.id, levelCode: s.levelCode })),
+    };
   }
 
   /**

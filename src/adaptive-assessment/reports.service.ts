@@ -122,6 +122,10 @@ export class ReportsService {
     const out = new Map<number, GradeSource[]>();
     if (studentIds.length === 0) return out;
 
+    // Only submitted attempts count, so attempts whose time has run out are
+    // closed first rather than left out until someone opens a report.
+    await this.attempts.closeExpiredInModule(moduleId);
+
     const chapters = gradedChaptersOf(
       await this.moduleContent.chaptersOfModule(moduleId),
     ).reverse();
@@ -336,7 +340,11 @@ export class ReportsService {
       submittedAt: attempt.submittedAt,
       submissionType: attempt.submissionType,
       violationLimit: assessment.maxViolations,
-      violations,
+      // Each row carries the limit too: "Tab switch detected - 1 of 3".
+      violations: violations.map((violation) => ({
+        ...violation,
+        limit: assessment.maxViolations,
+      })),
     };
   }
 

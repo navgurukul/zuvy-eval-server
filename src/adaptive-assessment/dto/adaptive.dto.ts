@@ -3,17 +3,21 @@ import {
   ArrayMinSize,
   IsArray,
   IsBoolean,
+  IsDefined,
   IsIn,
   IsInt,
   IsISO8601,
   IsNotEmpty,
+  IsObject,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
   ValidateNested,
 } from 'class-validator';
+import { MAX_ID } from '../errors';
 
 /**
  * Request bodies of the adaptive-assessment routes.
@@ -25,15 +29,25 @@ import {
 
 const TEXT_MAX = 255;
 
+/**
+ * A time must say which zone it is in. "2026-10-10T10:00:00" would be read
+ * in the server's zone, which is not the one the instructor chose it in.
+ */
+const WITH_ZONE = /(Z|[+-]\d{2}:\d{2})$/;
+const ZONE_MESSAGE =
+  '$property must carry its time zone, as in 2026-10-10T10:00:00+05:30';
+
 /** Step 1, "Details". */
 export class CreateAssessmentDto {
   @IsInt()
   @Min(1)
+  @Max(MAX_ID)
   moduleId: number;
 
   /** The module's Adaptive Assessment chapter. */
   @IsInt()
   @Min(1)
+  @Max(MAX_ID)
   chapterId: number;
 
   @IsString()
@@ -88,6 +102,7 @@ export class UpdateDetailsDto {
 export class DistributionRowDto {
   @IsInt()
   @Min(1)
+  @Max(MAX_ID)
   topicId: number;
 
   @IsInt()
@@ -106,6 +121,7 @@ export class DistributionRowDto {
 export class LevelSignalEntryDto {
   @IsInt()
   @Min(1)
+  @Max(MAX_ID)
   chapterId: number;
 
   @IsInt()
@@ -120,6 +136,7 @@ export class ProposeDistributionDto {
   @ArrayMinSize(1)
   @IsInt({ each: true })
   @Min(1, { each: true })
+  @Max(MAX_ID, { each: true })
   topicIds: number[];
 }
 
@@ -175,6 +192,10 @@ export class SettingsDto {
   @Max(23 * 60 + 59)
   timeLimitMinutes: number;
 
+  // Required outright: a nested object that is left out is not looked at
+  // at all unless it is.
+  @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => ProctoringDto)
   proctoring: ProctoringDto;
@@ -187,18 +208,22 @@ export class PublishDto {
 
   @IsOptional()
   @IsISO8601()
+  @Matches(WITH_ZONE, { message: ZONE_MESSAGE })
   startDatetime?: string;
 
   @IsOptional()
   @IsISO8601()
+  @Matches(WITH_ZONE, { message: ZONE_MESSAGE })
   endDatetime?: string;
 }
 
 export class ChangeScheduleDto {
   @IsISO8601()
+  @Matches(WITH_ZONE, { message: ZONE_MESSAGE })
   startDatetime: string;
 
   @IsISO8601()
+  @Matches(WITH_ZONE, { message: ZONE_MESSAGE })
   endDatetime: string;
 }
 

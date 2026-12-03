@@ -91,7 +91,10 @@ function build(
     chaptersOfModule: jest.fn(() => Promise.resolve(CHAPTERS)),
     resultsFor: jest.fn(() => Promise.resolve(opts.results ?? new Map())),
   };
-  const attempts = { closeExpired: jest.fn(() => Promise.resolve()) };
+  const attempts = {
+    closeExpired: jest.fn(() => Promise.resolve()),
+    closeExpiredInModule: jest.fn(() => Promise.resolve()),
+  };
   const service = new ReportsService(
     db as never,
     access as never,
@@ -210,6 +213,16 @@ describe('module grades for staff', () => {
 
     expect((await service.moduleGrades(896, CALLER)).students).toEqual([]);
     expect(moduleContent.chaptersOfModule).not.toHaveBeenCalled();
+  });
+
+  it('closes attempts whose time ran out before working out a grade', async () => {
+    // Only submitted attempts count; one left open must not wait for
+    // someone to open the assessment's submissions.
+    const { service, attempts } = build([BANDS, []]);
+
+    await service.moduleGrades(896, CALLER);
+
+    expect(attempts.closeExpiredInModule).toHaveBeenCalledWith(896);
   });
 
   it('is checked against the caller organisation', async () => {
@@ -388,7 +401,10 @@ describe('one submission', () => {
       submissionType: 'violations',
       violationLimit: 3,
     });
-    expect(detail.violations).toEqual(LOG);
+    // Each row carries the limit: "Tab switch detected - 1 of 3".
+    expect(detail.violations).toEqual(
+      LOG.map((violation) => ({ ...violation, limit: 3 })),
+    );
   });
 
   it('is not found for a student who has not started', async () => {

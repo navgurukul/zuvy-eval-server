@@ -145,3 +145,55 @@ export function assignQuestions(
   }
   return { placed, shortages };
 }
+
+/**
+ * What is wrong with the sets as placed, if anything: "Checking difficulty
+ * mix per set".
+ *
+ * Every set must hold exactly the table's count for each topic and
+ * difficulty, and no question twice. assignQuestions gives every set that
+ * mix by the way it works; this looks at what it produced rather than
+ * taking that on trust, so a set that is wrong is refused before it is
+ * stored.
+ */
+export function mixProblems(
+  cells: PoolCell[],
+  candidates: ReadonlyMap<string, Candidate[]>,
+  sets: readonly SetDef[],
+  placed: PlacedQuestion[],
+): string[] {
+  const cellOf = new Map<number, string>();
+  for (const [key, list] of candidates) {
+    for (const candidate of list) cellOf.set(candidate.id, key);
+  }
+  const wanted = new Map<string, number>();
+  for (const cell of cells) {
+    const key = cellKey(cell.topicName, cell.difficulty);
+    wanted.set(key, (wanted.get(key) ?? 0) + cell.perSet);
+  }
+
+  const problems: string[] = [];
+  for (const set of sets) {
+    // "Set A+", or "The set" for a Baseline, which has one and no level.
+    const name = set.levelCode ? `Set ${set.levelCode}` : 'The set';
+    const mine = placed.filter((p) => p.setIndex === set.setIndex);
+    if (new Set(mine.map((p) => p.questionId)).size !== mine.length) {
+      problems.push(`${name} holds a question more than once.`);
+    }
+    const counts = new Map<string, number>();
+    for (const p of mine) {
+      const key = cellOf.get(p.questionId) ?? 'unknown';
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    for (const key of new Set([...wanted.keys(), ...counts.keys()])) {
+      const has = counts.get(key) ?? 0;
+      const want = wanted.get(key) ?? 0;
+      if (has !== want) {
+        problems.push(
+          `${name} has ${has} question(s) of ${key.replace('|', ', ')} where the table says ${want}.`,
+        );
+      }
+    }
+  }
+  return problems;
+}

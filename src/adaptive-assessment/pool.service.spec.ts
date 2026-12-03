@@ -64,7 +64,16 @@ const codeOf = (promise: Promise<unknown>) =>
 
 function build(answers: unknown[][]) {
   const { db, log } = fakeDb(answers);
-  return { service: new PoolService(db as never), log };
+  const real = new PoolService(db as never);
+  // build() runs inside the transaction of whoever calls it. Here that is
+  // the stand-in database itself, so the tests call it without one.
+  const service = Object.assign(Object.create(real) as PoolService, {
+    build: (row: AssessmentRow, orgId: number) =>
+      real.build(db as never, row, orgId),
+  }) as unknown as Omit<PoolService, 'build'> & {
+    build(row: AssessmentRow, orgId: number): ReturnType<PoolService['build']>;
+  };
+  return { service, log };
 }
 
 describe('resolving topics', () => {
@@ -99,6 +108,22 @@ describe('resolving topics', () => {
     expect(error).toBeInstanceOf(AdaptiveError);
     expect(error.code).toBe('TOPIC_NOT_FOUND');
     expect(error.getResponse().details).toEqual({ topicIds: [77] });
+  });
+
+  it('refuses two topics of one name, which are one pile of questions asked for twice', async () => {
+    const { service } = build([
+      [
+        { id: 3, name: 'Async Iterators' },
+        { id: 9, name: 'async  iterators ' },
+      ],
+    ]);
+
+    const error = await service.resolveTopics(ORG, [3, 9]).catch((e) => e);
+
+    expect(error.code).toBe('TOPIC_REPEATED');
+    expect(error.getStatus()).toBe(400);
+    expect(error.message).toContain('Topics 3 and 9 are both named');
+    expect(error.getResponse().details).toEqual({ topicIds: [3, 9] });
   });
 });
 

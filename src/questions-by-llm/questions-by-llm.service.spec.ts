@@ -7,7 +7,11 @@ describe('QuestionsByLlmService', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [QuestionsByLlmService],
-    }).compile();
+    })
+      // Whatever it depends on is replaced by an empty stand-in. This checks
+      // that Nest can put it together, and nothing about what it does.
+      .useMocker(() => ({}))
+      .compile();
 
     service = module.get<QuestionsByLlmService>(QuestionsByLlmService);
   });

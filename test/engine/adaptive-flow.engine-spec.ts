@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
 import { withIsoTimes } from 'src/adaptive-assessment/iso-times.interceptor';
@@ -1111,12 +1111,10 @@ describe('the earlier submit that a model marks', () => {
 
     questions = [];
     for (const text of ['one', 'two']) {
-      // Written as SQL: the table needs its assessment, which the ORM's
-      // description of this table from the earlier flow leaves out.
-      const inserted = await engine.db.execute(
-        sql`insert into ${questionsByLLM} (ai_assessment_id, question) values (${earlierId}, ${text}) returning id`,
-      );
-      const question = inserted.rows[0] as { id: number };
+      const [question] = await engine.db
+        .insert(questionsByLLM)
+        .values({ aiAssessmentId: earlierId, question: text })
+        .returning();
       const [right, wrong] = await engine.db
         .insert(mcqQuestionOptions)
         .values([
@@ -1134,6 +1132,47 @@ describe('the earlier submit that a model marks', () => {
       { studentId: PRIYA, aiAssessmentId: earlierId, status: 0 },
       { studentId: ARJUN, aiAssessmentId: earlierId, status: 0 },
     ] as never);
+  });
+
+  it('stores a generated question with the assessment it was written for', async () => {
+    // The table requires the assessment. The description of the table had
+    // lost that column, so this insert left it out and was refused.
+    const result = await s.earlierQuestions.create(
+      {
+        questions: [
+          {
+            topic: 'Wug',
+            difficulty: 'easy',
+            question: 'lorp?',
+            language: 'en',
+            options: { '1': 'a', '2': 'b' },
+            correctOption: 2,
+          },
+        ],
+      } as never,
+      earlierId,
+    );
+
+    const [stored] = (
+      result as { data: { insertedQuestions: Array<{ id: number }> } }
+    ).data.insertedQuestions;
+    const [row] = await engine.db
+      .select()
+      .from(questionsByLLM)
+      .where(eq(questionsByLLM.id, stored.id));
+    expect(row).toMatchObject({ aiAssessmentId: earlierId, question: 'lorp?' });
+    const [answer] = await engine.db
+      .select()
+      .from(correctAnswers)
+      .where(eq(correctAnswers.questionId, stored.id));
+    const options = await engine.db
+      .select()
+      .from(mcqQuestionOptions)
+      .where(eq(mcqQuestionOptions.questionId, stored.id));
+    expect(options).toHaveLength(2);
+    expect(
+      options.find((o) => o.id === answer.correctOptionId)!.optionNumber,
+    ).toBe(2);
   });
 
   it('stores the answers, the level, the usage and the evaluations together', async () => {

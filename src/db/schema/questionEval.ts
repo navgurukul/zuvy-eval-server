@@ -32,7 +32,9 @@ import { main, users } from "./parentSchema";
 
 export const questionEvaluation = main.table('question_evaluation', {
   id: serial('id').primaryKey().notNull(),
-  aiAssessmentId: integer('ai_assessment_id').references(() => aiAssessment.id),
+  aiAssessmentId: integer('ai_assessment_id')
+    .notNull()
+    .references(() => aiAssessment.id),
   questionId: integer("question_id").notNull().references(() => questionsByLLM.id),
   question: text('question').notNull(),
   topic: varchar('topic', { length: 255 }),

@@ -16,6 +16,7 @@ import { AiAssessmentService } from 'src/ai-assessment/ai-assessment.service';
 import { DB_SCHEMA_NAME } from 'src/db/schemaName';
 import { LLMUsageService } from 'src/llm/llmUsage.service';
 import { QuestionEvaluationService } from 'src/questions-by-llm/question-evaluation.service';
+import { QuestionsByLlmService } from 'src/questions-by-llm/questions-by-llm.service';
 import * as zuvy from 'src/db/schema/zuvy-readonly.schema';
 import { GenerationRequestsService } from 'src/questions/generation-requests.service';
 import { QuestionsCrudService } from 'src/questions/questions.crud.service';
@@ -509,6 +510,7 @@ export function servicesOn(db: NodePgDatabase) {
     model,
     earlierStaff,
     earlierStudents,
+    earlierQuestions: new QuestionsByLlmService(db),
   };
 }
 

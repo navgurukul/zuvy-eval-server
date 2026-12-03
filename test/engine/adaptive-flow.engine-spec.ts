@@ -4,6 +4,7 @@ import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions
 import { withIsoTimes } from 'src/adaptive-assessment/iso-times.interceptor';
 import { aiAssessment } from 'src/db/schema/ai-assessment';
 import { correctAnswers } from 'src/db/schema/correctAns';
+import { levels } from 'src/db/schema/level';
 import { mcqQuestionOptions } from 'src/db/schema/mcqQuestionOpt';
 import { questionsByLLM } from 'src/db/schema/questionByLLm';
 import { questionEvaluation } from 'src/db/schema/questionEval';
@@ -11,6 +12,7 @@ import { questionStudentAnswerRelation } from 'src/db/schema/questionStdAns';
 import { llmUsage } from 'src/db/schema/token_usage';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
 import { studentAnswers } from 'src/db/schema/studentAnswer';
+import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import {
   ARJUN,
   BOOTCAMP,
@@ -1024,6 +1026,104 @@ describe('the earlier flow, beside the wizard', () => {
         ),
       ),
     ).toBe('REPLACE_NOT_SUPPORTED');
+  });
+
+  it('publishes again without moving a student who has submitted to another set', async () => {
+    const [twice] = await engine.db
+      .insert(aiAssessment)
+      .values({
+        bootcampId: BOOTCAMP,
+        chapterId: CHAPTER.QUIZ,
+        moduleId: MODULE,
+        title: 'Published twice',
+        objective: 'wug',
+        totalNumberOfQuestions: 2,
+        totalQuestionsWithBuffer: 4,
+        status: 'published',
+        startDatetime: inDays(-1),
+      } as never)
+      .returning();
+    const [setA, setC] = await engine.db
+      .insert(aiAssessmentQuestionSets)
+      .values(
+        ['A', 'C'].map((level, i) => ({
+          aiAssessmentId: twice.id,
+          setIndex: i + 1,
+          label: `SET_${level}`,
+          levelCode: level,
+          status: 'generated',
+        })) as never,
+      )
+      .returning();
+    // Both were given Set C. One has submitted, the other has not started,
+    // and both have since earned an A.
+    const [finished, waiting] = await enrol(engine.db, 520, 2);
+    await engine.db.insert(studentAssessment).values([
+      {
+        studentId: finished,
+        aiAssessmentId: twice.id,
+        questionSetId: setC.id,
+        status: 1,
+      },
+      {
+        studentId: waiting,
+        aiAssessmentId: twice.id,
+        questionSetId: setC.id,
+        status: 0,
+      },
+    ] as never);
+    const [gradeA] = await engine.db
+      .select({ id: levels.id })
+      .from(levels)
+      .where(eq(levels.grade, 'A'));
+    await engine.db.insert(studentLevelRelation).values(
+      [finished, waiting].map((studentId) => ({
+        studentId,
+        levelId: gradeA.id,
+        aiAssessmentId: twice.id,
+        bootcampId: BOOTCAMP,
+      })),
+    );
+    const setOf = async (studentId: number) => {
+      const [row] = await engine.db
+        .select({ questionSetId: studentAssessment.questionSetId })
+        .from(studentAssessment)
+        .where(
+          and(
+            eq(studentAssessment.aiAssessmentId, twice.id),
+            eq(studentAssessment.studentId, studentId),
+          ),
+        );
+      return row.questionSetId;
+    };
+
+    // Published again, as an instructor does to move the end date.
+    await s.earlierStaff.publishAssessment(twice.id, inDays(3));
+
+    // Moved to Set A, most of what they answered would no longer be theirs.
+    expect(await setOf(finished)).toBe(setC.id);
+    expect(await setOf(waiting)).toBe(setA.id);
+
+    // The same when it is scheduled instead.
+    await engine.db
+      .update(studentAssessment)
+      .set({ questionSetId: setC.id })
+      .where(eq(studentAssessment.aiAssessmentId, twice.id));
+    await s.earlierStaff.scheduleAssessment(twice.id, inDays(1), inDays(3));
+    expect(await setOf(finished)).toBe(setC.id);
+    expect(await setOf(waiting)).toBe(setA.id);
+
+    // Nothing of it is left for the tests that follow.
+    await engine.db
+      .delete(studentLevelRelation)
+      .where(eq(studentLevelRelation.aiAssessmentId, twice.id));
+    await engine.db
+      .delete(studentAssessment)
+      .where(eq(studentAssessment.aiAssessmentId, twice.id));
+    await engine.db
+      .delete(aiAssessmentQuestionSets)
+      .where(eq(aiAssessmentQuestionSets.aiAssessmentId, twice.id));
+    await engine.db.delete(aiAssessment).where(eq(aiAssessment.id, twice.id));
   });
 
   it('finds a super admin org from the query, and says when there is none', async () => {

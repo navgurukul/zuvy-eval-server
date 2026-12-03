@@ -599,7 +599,11 @@ export class AttemptService {
       saved.map((s) => [s.questionId, s.selectedOption]),
     );
     for (const answer of finalAnswers) {
-      chosen.set(Number(answer.questionId), answer.selectedOption ?? null);
+      // Only an explicit null clears an answer. An entry with no choice in
+      // it - what a client sends for a value it never set - used to wipe
+      // the answer the student had saved.
+      if (answer.selectedOption === undefined) continue;
+      chosen.set(Number(answer.questionId), answer.selectedOption);
     }
     const scored = scoreSubmission(
       setQuestions,

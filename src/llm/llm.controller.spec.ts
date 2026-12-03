@@ -8,7 +8,10 @@ describe('LlmController', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [LlmController],
-      providers: [LlmService],
+      // A stand-in for the service: the real one builds its model clients
+      // as it is constructed, which needs their keys. This checks that Nest
+      // can put the controller together, and nothing about what it does.
+      providers: [{ provide: LlmService, useValue: {} }],
     }).compile();
 
     controller = module.get<LlmController>(LlmController);

@@ -7,7 +7,11 @@ describe('StorageService', () => {
   beforeEach(async () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [StorageService],
-    }).compile();
+    })
+      // Whatever it depends on is replaced by an empty stand-in. This checks
+      // that Nest can put it together, and nothing about what it does.
+      .useMocker(() => ({}))
+      .compile();
 
     service = module.get<StorageService>(StorageService);
   });

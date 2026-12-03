@@ -50,7 +50,20 @@ These were settled after the tickets were written. The tickets below have been c
 | 9 | A request may ask for at most 500 questions and carry at most 8,000 characters of course content. | BE-20 |
 | 10 | A request closed as stale is looked at again when one of its jobs ends later, so its state always follows what the bank holds. | BE-19 |
 | 11 | A question a student has answered is never deleted, whatever became of its assessment. A refusal says which: `reason` is `in_assessment` or `has_student_answers`. Bulk delete also returns `notFound`. | BE-24 |
-| 12 | Deleting a topic in use is refused with `409 TOPIC_IN_USE`. | BE-25 |
+| 12 | Deleting a topic in use is refused with `409 TOPIC_IN_USE`. Renaming a topic to a name the org already has is refused with `409 TOPIC_EXISTS`. | BE-25 |
+| 13 | **A scheduled assessment returns to draft when an edit makes its sets out of date** (a new questions-per-set, or a changed table or level signal after the pool was built). It was scheduled on the strength of sets that are no longer its own; left scheduled it would open with them and then be locked. The pool is built again and it is published again. Re-saving an unchanged table changes nothing. | BE-05, BE-09, BE-14 |
+| 14 | Every edit of an assessment, and the build, reads it under a row lock, so two edits of one assessment (or an edit and a build) take turns. | BE-05, BE-09, BE-11, BE-13, BE-14 |
+| 15 | The build checks every set against the table before storing it (`409 POOL_MIX_MISMATCH`), and two selected topics of one name are refused (`400 TOPIC_REPEATED`). | BE-07, BE-11 |
+| 16 | A save after the deadline is refused but does not close the attempt until the 30-second allowance for a submit is over. A violation after the deadline is not counted. | BE-28, BE-29, BE-30 |
+| 17 | Deleting an assessment first scores the attempts students started and never submitted. The grade pages close expired attempts of the module before working out a grade. | BE-17, BE-33, BE-34 |
+| 18 | The result page shows each question's mark as it was recorded when the attempt was scored, so it always adds up to the score, also after an answer key is corrected. | BE-32 |
+| 19 | Times in a request must carry their zone (`2026-10-10T10:00:00+05:30` or `…Z`). Times in a response of the new routes are ISO 8601 in UTC (`2026-10-10T04:30:00.000Z`). | Rule 5 |
+| 20 | **The earlier `/ai-assessment` routes pass over assessments the wizard made**: they do not list, map, publish, start, submit or report on them, and `POST /ai-assessment` does not write over one that shares its chapter. `PUT /questions/:id/replace` works only inside the caller's org and refuses the wizard's sets (`409 REPLACE_NOT_SUPPORTED`), in line with decision D13. | BE-15, BE-18, D13 |
+| 21 | The badge is the caller's newest request that is generating, or finished and not dismissed. A dismissed request is passed over, so dismissing a newer one does not hide an older one still generating. The same request marks questions New. | BE-21, BE-23 |
+| 22 | `totalGenerated` counts what arrived of what was asked for, cell by cell, so "23 of 28" always equals asked minus missing. Questions stored at another difficulty than asked carry the request id but are not in that number. | BE-19, BE-22 |
+| 23 | A retry or "Generate the remaining N" goes ahead, without its link, when the assessment it began from has been deleted. | BE-21, BE-22 |
+| 24 | An assessment of another org that holds a question (possible only from the earlier flow) counts toward its usage and keeps it from being deleted, but is not named. | BE-23, BE-24 |
+| 25 | `GET /questions` filters by difficulty ignoring case and spaces, as the topic counts do. | BE-06, BE-23 |
 
 ---
 
@@ -1860,6 +1873,23 @@ Returned by `GET /adaptive-assessment/assessments/:id`.
 | `ASSESSMENT_NOT_OPEN`, `ASSESSMENT_ENDED` | 409 | Start outside the window |
 | `ATTEMPT_NOT_FOUND`, `ATTEMPT_NOT_SUBMITTED`, `ATTEMPT_ALREADY_SUBMITTED`, `ATTEMPT_TIME_UP` | 404 / 409 | BE-27 to BE-32 |
 | `QUESTION_NOT_IN_SET` | 400 | BE-28 |
+| `VALIDATION_FAILED` | 400 | A body or path value is wrong; `details.fields` names each |
+| `NOT_SIGNED_IN` | 401 | The token carries no user id |
+| `STAFF_ONLY` | 403 | A student called a staff route |
+| `ORG_CHOICE_NOT_ALLOWED` | 403 | `?orgId=` from someone who is not a super admin (questions and topic routes) |
+| `MODULE_NOT_FOUND` | 404 | The module does not exist |
+| `CHAPTER_NOT_IN_MODULE` | 400 | BE-05 |
+| `TOPIC_NOT_FOUND`, `TOPIC_REPEATED` | 400 | A topic id is not in the org's list, is listed twice, or two topics share a name |
+| `DISTRIBUTION_MISSING` | 409 | Build before any table was saved |
+| `POOL_MIX_MISMATCH` | 409 | A built set did not match the table; nothing is stored |
+| `LEVEL_SIGNAL_INVALID` | 409 | From the build, when the saved level signal is missing or wrong (400 when saving) |
+| `SETTINGS_INVALID` | 400 | Proctoring is on with no violation limit |
+| `SCHEDULE_START_REQUIRED`, `SCHEDULE_END_INVALID` | 400 | BE-14 |
+| `NOT_SCHEDULED` | 409 | Change schedule on an assessment that is not scheduled |
+| `CONFIRMATION_REQUIRED` | 400 | Delete without `{ "confirm": true }` |
+| `TOPIC_IN_USE` | 409 | With `details.questions` and `details.assessments` |
+| `GENERATION_REQUEST_NOT_FOUND` | 404 | Not the caller's request |
+| `REPLACE_NOT_SUPPORTED` | 409 | Replace on a set the wizard built |
 
 ---
 
@@ -1885,6 +1915,7 @@ Each has a default. Work follows the default unless someone decides otherwise.
 | **D14** | Which Zuvy chapter type is the "Adaptive Assessment" chapter? Zuvy's code uses types 1 to 8 and 10; none is for it. | The eval server takes the chapter id from the client and does not depend on its type. The Zuvy team should confirm. |
 | **D15** | "Latest 3 graded chapters": chapters have no created date. | Latest by position in the module, then by id. |
 | **D16** | "One at a time" and "Bulk upload" in Create New MCQ: do they create Zuvy Eval questions, or Zuvy's own bank questions? | Zuvy's own. `POST /questions` already creates one Zuvy Eval question if it is needed. |
+| **D17** | An assessment that has ended still counts as the most recently saved one. If an older assessment of the module is still open, students see the ended one's "closed" card and cannot start the older one. Should the older one come back? | No: it stays as built. "Students only see the most recent one" is read literally, and an older version does not reappear by itself. To reopen the older one, save it again. Raised by the audit of 3 December 2026; awaiting the product owner. |
 
 ---
 

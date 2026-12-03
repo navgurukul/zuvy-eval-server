@@ -314,9 +314,15 @@ describe('students take it', () => {
   });
 
   it('shows the result, and a module grade made of everything graded', async () => {
+    // Still open to the rest of the class, so the score and no answer key.
     const result = await s.attempts.result(baselineId, PRIYA);
+    expect(result).toMatchObject({ percentage: 80, answersVisible: false });
     expect(result.questions).toHaveLength(5);
-    expect(result.questions.filter((q) => q.isCorrect)).toHaveLength(4);
+    expect(
+      result.questions.filter(
+        (q) => q.correctOption !== null || q.isCorrect !== null,
+      ),
+    ).toHaveLength(0);
 
     // Quiz 100, coding 100, module assessment 70, this assessment 80.
     const grade = await s.reports.studentGrade(MODULE, PRIYA);

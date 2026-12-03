@@ -785,11 +785,15 @@ export class AttemptService {
       this.savedAnswers(this.db, assessmentId, studentId),
     ]);
     const recorded = new Map(answers.map((a) => [a.questionId, a]));
+    // One set's key is the key for every classmate still to take it, so
+    // which answers were right is held back until the assessment has ended.
+    const answersVisible = displayStatusOf(assessment) === 'ended';
 
     return {
       assessmentId: assessment.id,
       title: assessment.title,
       ...this.resultOf(assessment, attempt),
+      answersVisible,
       questions: orderForStudent(questions, assessment.id, studentId).map(
         (q, index) => {
           const answer = recorded.get(q.questionId);
@@ -799,11 +803,11 @@ export class AttemptService {
             question: q.question,
             options: q.options,
             selectedOption: answer?.selectedOption ?? null,
-            correctOption: q.correctOption,
+            correctOption: answersVisible ? q.correctOption : null,
             // The mark recorded when the attempt was scored, so the list
             // always adds up to the score beside it - also after a
             // question's answer key is corrected.
-            isCorrect: answer?.isCorrect === 1,
+            isCorrect: answersVisible ? answer?.isCorrect === 1 : null,
           };
         },
       ),

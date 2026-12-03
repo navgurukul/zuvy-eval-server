@@ -98,6 +98,23 @@ describe('what is wrong with a request', () => {
     ).toHaveLength(1);
   });
 
+  it('names text too long for the column it is stored in', () => {
+    // It used to be refused only at the final save, after every paid round.
+    const style = (length: number) =>
+      requestProblems(request({ questionStyle: 'x'.repeat(length) }));
+    expect(style(50)).toEqual([]);
+    expect(style(51)[0]).toMatch(/questionStyle must be at most 50/);
+    expect(
+      requestProblems(request({ targetAudience: 'x'.repeat(256) }))[0],
+    ).toMatch(/targetAudience must be at most 255/);
+
+    const longTopic = request();
+    longTopic.topicConfigurations[0].topicName = 'x'.repeat(256);
+    expect(requestProblems(longTopic)[0]).toMatch(
+      /topicConfigurations\[0\]\.topicName must be at most 255/,
+    );
+  });
+
   it('refuses more questions than one request may ask for', () => {
     const tooMany = request({
       topicConfigurations: [

@@ -42,7 +42,6 @@ export function fakeDb(answers: unknown[][] = []) {
     for (const step of [
       'from',
       'innerJoin',
-      'leftJoin',
       'limit',
       'offset',
       'orderBy',
@@ -50,11 +49,29 @@ export function fakeDb(answers: unknown[][] = []) {
     ]) {
       chain[step] = () => chain;
     }
+    let outerJoined = false;
+    chain.leftJoin = () => {
+      outerJoined = true;
+      return chain;
+    };
     chain.where = (condition: unknown) => {
       log.conditions.push(condition);
       return chain;
     };
-    chain.for = () => {
+    // Postgres is particular about a row lock on a joined read, and this
+    // refuses what it refuses. Every table here is written with its schema,
+    // so "FOR UPDATE OF <table>" names one in a form Postgres does not
+    // take; and a plain "FOR UPDATE" cannot reach across an outer join. A
+    // lock written either way passed every test and failed on the server.
+    chain.for = (_strength: string, config?: { of?: unknown }) => {
+      if (config?.of !== undefined) {
+        throw new Error('FOR UPDATE must specify unqualified relation names');
+      }
+      if (outerJoined) {
+        throw new Error(
+          'FOR UPDATE cannot be applied to the nullable side of an outer join',
+        );
+      }
       log.rowLocks += 1;
       return chain;
     };

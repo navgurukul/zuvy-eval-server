@@ -1,3 +1,6 @@
+import { SQL, is } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+
 /**
  * A stand-in for the database in service tests.
  *
@@ -18,6 +21,8 @@ export function fakeDb(answers: unknown[][] = []) {
     executed: 0,
     /** Selects that took a row lock (FOR UPDATE). */
     rowLocks: 0,
+    /** The condition of each read, in order: see valuesIn. */
+    conditions: [] as unknown[],
   };
   /** The row an UPDATE ... RETURNING should be laid over, per test. */
   const state: { row: Record<string, unknown> } = { row: {} };
@@ -35,13 +40,16 @@ export function fakeDb(answers: unknown[][] = []) {
       'from',
       'innerJoin',
       'leftJoin',
-      'where',
       'limit',
       'orderBy',
       'groupBy',
     ]) {
       chain[step] = () => chain;
     }
+    chain.where = (condition: unknown) => {
+      log.conditions.push(condition);
+      return chain;
+    };
     chain.for = () => {
       log.rowLocks += 1;
       return chain;
@@ -74,7 +82,8 @@ export function fakeDb(answers: unknown[][] = []) {
         log.updates.push({ table, values });
         const done: Record<string, unknown> = {
           where: () => done,
-          returning: () => Promise.resolve([{ ...state.row, ...values }]),
+          returning: () =>
+            Promise.resolve([{ ...state.row, ...stored(values) }]),
           ...settled(undefined),
         };
         return done;
@@ -94,6 +103,25 @@ export function fakeDb(answers: unknown[][] = []) {
   db.transaction = (fn: (tx: typeof db) => unknown) => fn(db);
 
   return { db, log, state, answers };
+}
+
+/**
+ * The values a write sets outright. A value the database would work out
+ * (finished_jobs + 1) is left out, so the row a test supplies stands for it.
+ */
+function stored(values: Record<string, unknown>) {
+  return Object.fromEntries(
+    Object.entries(values).filter(([, value]) => !is(value, SQL)),
+  );
+}
+
+/**
+ * The values a condition compares against, in the order it names them: the
+ * org and user a read is limited to, for one. What a test can say about a
+ * WHERE without a database to run it.
+ */
+export function valuesIn(condition: unknown): unknown[] {
+  return new PgDialect().sqlToQuery(condition as SQL).params;
 }
 
 /** The values of the writes to one table, in order. */

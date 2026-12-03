@@ -17,6 +17,16 @@ import {
 } from './schema/zuvy-questions.schema';
 import { topic } from 'src/topic/db/topic.schema';
 import { normalizeTopicName, topicNameEquals } from 'src/topic/topic-name.util';
+import { Caller } from 'src/adaptive-assessment/adaptive-access.service';
+import { fail } from 'src/adaptive-assessment/errors';
+import {
+  belowMinimum,
+  requestProblems,
+  requestedCountsOf,
+  tidied,
+  totalOf,
+} from './generation-request.util';
+import { GenerationRequestsService } from './generation-requests.service';
 
 const BATCH_SIZE = 10;
 const JOB_NAME = 'generate-topic-batch';
@@ -35,6 +45,7 @@ export class QuestionsService {
   constructor(
     @InjectQueue('llm-generation') private readonly queue: Queue,
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
+    private readonly requests: GenerationRequestsService,
   ) {}
 
   expandPayloadToJobs(
@@ -53,6 +64,7 @@ export class QuestionsService {
       difficultyDistribution,
       questionCounts,
       subtopics,
+      context,
     } = payload;
 
     if (
@@ -76,6 +88,7 @@ export class QuestionsService {
       difficultyDistribution,
       questionCounts,
       subtopics,
+      context,
     };
 
     for (const cfg of topicConfigurations) {
@@ -287,44 +300,137 @@ export class QuestionsService {
     return { topicName: trimmed, topicDescription: null };
   }
 
+  /**
+   * Starts a generation: records the request, then queues its jobs.
+   *
+   * The request is recorded first and every job carries its id, so each
+   * question stored can be traced to it and the request can say, when the
+   * last job ends, how much of what was asked for arrived.
+   *
+   * `followUp` is set when the server itself builds the request, to retry
+   * one or to generate what one left missing. Those ask for what the earlier
+   * request did, so they are not held to the assessment's minimum again.
+   */
   async enqueueGeneration(
     payload: GenerateQuestionsDto,
     orgId: number,
     requestedByUserId?: string,
+    followUp = false,
   ): Promise<{
     message: string;
     totalJobs: number;
     jobIds: string[];
+    generationRequestId: number;
+    status: 'generating';
+    totalRequested: number;
   }> {
-    const jobs = this.expandPayloadToJobs(payload, orgId);
-    const jobIds: string[] = [];
+    const problems = requestProblems(payload);
+    if (problems.length > 0) {
+      throw fail(400, 'VALIDATION_FAILED', problems[0], { fields: problems });
+    }
+    const request = tidied(payload);
+    const jobs = this.expandPayloadToJobs(request, orgId);
 
-    for (let i = 0; i < jobs.length; i++) {
+    for (const job of jobs) {
       const resolved = await this.resolveCanonicalTopic(
         orgId,
-        jobs[i].topicName ?? jobs[i].topic,
+        job.topicName ?? job.topic,
       );
       if (resolved.topicName) {
-        jobs[i].topic = resolved.topicName;
-        jobs[i].topicName = resolved.topicName;
+        job.topic = resolved.topicName;
+        job.topicName = resolved.topicName;
       }
-      if (!jobs[i].topicDescription?.trim() && resolved.topicDescription) {
-        jobs[i].topicDescription = resolved.topicDescription;
+      if (!job.topicDescription?.trim() && resolved.topicDescription) {
+        job.topicDescription = resolved.topicDescription;
       }
+    }
 
-      const jobPayload = { ...jobs[i], requestedByUserId };
-      const job = await this.queue.add(JOB_NAME, jobPayload, {
-        jobId: `gen-${Date.now()}-${i}-${jobs[i].topic}-${jobs[i].count}`,
-        ...JOB_OPTS,
-      });
-      jobIds.push(job.id ?? String(i));
+    const requested = requestedCountsOf(jobs);
+    const userId = Number(requestedByUserId);
+    const requestedBy = Number.isInteger(userId) && userId > 0 ? userId : null;
+    const caller: Caller = { userId: requestedBy ?? 0, orgId };
+
+    const sourceAssessmentId = request.sourceAssessmentId ?? null;
+    if (sourceAssessmentId !== null) {
+      // Also refuses an assessment that is gone or is another org's.
+      const { shortages } = await this.requests.assessmentShortage(
+        sourceAssessmentId,
+        caller,
+      );
+      const below = followUp ? [] : belowMinimum(requested, shortages);
+      if (below.length > 0) {
+        throw fail(
+          400,
+          'BELOW_ASSESSMENT_MINIMUM',
+          'You can raise any number, but not go below what the assessment needs.',
+          { below },
+        );
+      }
+    }
+    const retryOfId = request.retryOfRequestId ?? null;
+    if (retryOfId !== null) await this.requests.mine(retryOfId, caller);
+
+    const totalRequested = totalOf(requested);
+    const record = await this.requests.open({
+      orgId,
+      requestedBy,
+      requested,
+      totalRequested,
+      totalJobs: jobs.length,
+      payload: { ...request, retryOfRequestId: undefined },
+      sourceAssessmentId,
+      retryOfId,
+    });
+
+    const jobIds: string[] = [];
+    try {
+      for (let i = 0; i < jobs.length; i++) {
+        const jobPayload = {
+          ...jobs[i],
+          requestedByUserId,
+          generationRequestId: record.id,
+        };
+        const job = await this.queue.add(JOB_NAME, jobPayload, {
+          jobId: `gen-${Date.now()}-${i}-${jobs[i].topic}-${jobs[i].count}`,
+          ...JOB_OPTS,
+        });
+        jobIds.push(job.id ?? String(i));
+      }
+    } catch (error) {
+      await this.requests.queueingStopped(record.id, jobIds.length, error);
+      throw error;
     }
 
     return {
       message: 'Question generation jobs enqueued. You are not blocked.',
       totalJobs: jobs.length,
       jobIds,
+      generationRequestId: record.id,
+      status: 'generating',
+      totalRequested,
     };
+  }
+
+  /** Runs a failed request again: the same counts and options. */
+  async retry(requestId: number, caller: Caller) {
+    const payload = await this.requests.payloadForRetry(requestId, caller);
+    return this.enqueueGeneration(
+      { ...payload, retryOfRequestId: requestId },
+      caller.orgId,
+      String(caller.userId),
+      true,
+    );
+  }
+
+  /** Asks for exactly what a request left missing, and nothing else. */
+  async generateRemaining(requestId: number, caller: Caller) {
+    const payload = await this.requests.payloadForRemaining(requestId, caller);
+    return this.enqueueGeneration(
+      { ...payload, retryOfRequestId: requestId },
+      caller.orgId,
+      String(caller.userId),
+      true,
+    );
   }
 
   async create(orgId: number, dto: CreateQuestionDto) {
@@ -395,10 +501,12 @@ export class QuestionsService {
    * Create many questions and enqueue outbox events for indexing,
    * all in a single transaction so we never index a question that wasn't saved.
    * @param requestedByUserId Optional user id (e.g. JWT sub) for per-user WS notification when indexing completes.
+   * @param generationRequestId The "Generate with AI" request the questions answer, stamped on each.
    */
   async createManyWithOutbox(
     rows: CreateQuestionDto[],
     requestedByUserId?: string,
+    generationRequestId?: number,
   ) {
     if (!rows || rows.length === 0) return [];
     if (rows.some((r) => !r.orgId)) {
@@ -428,6 +536,7 @@ export class QuestionsService {
             difficultyDistribution: r.difficultyDistribution ?? null,
             questionCounts: r.questionCounts ?? null,
             levelId: r.levelId ?? null,
+            generationRequestId: generationRequestId ?? null,
           })),
         )
         .returning();

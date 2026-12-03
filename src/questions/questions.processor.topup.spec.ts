@@ -257,6 +257,34 @@ describe('QuestionsProcessor top-up loop', () => {
     expect(generationPrompts).toHaveLength(1);
   });
 
+  it('stamps what it stores with the generation request, and gives the prompt the course content', async () => {
+    const { processor, createManyWithOutbox, generationPrompts } =
+      buildProcessor(() => false);
+
+    await (
+      processor as unknown as {
+        handleGenerateTopicBatch(job: unknown): Promise<void>;
+      }
+    ).handleGenerateTopicBatch({
+      id: 'job-1',
+      attemptsMade: 0,
+      data: {
+        topic: 'Permutation',
+        topicName: 'Permutation',
+        topicDescription: 'desc',
+        count: 10,
+        orgId: 1,
+        levelId: null,
+        requestedByUserId: '7',
+        generationRequestId: 204,
+        context: 'Week 3 notes: wug before blint.',
+      },
+    });
+
+    expect(createManyWithOutbox.mock.calls[0].slice(1)).toEqual(['7', 204]);
+    expect(generationPrompts[0]).toContain('Week 3 notes: wug before blint.');
+  });
+
   it('regenerates the shortfall so the stored count still matches the request', async () => {
     // A loss bigger than the round's own margin, so a second round is
     // genuinely needed rather than absorbed.

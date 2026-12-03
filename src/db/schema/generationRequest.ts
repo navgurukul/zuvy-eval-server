@@ -14,6 +14,8 @@ export type RequestedCounts = {
   easy: number;
   medium: number;
   hard: number;
+  /** Asked for with no difficulty named: left to the generator. */
+  unspecified?: number;
 };
 
 export type GenerationStatus =

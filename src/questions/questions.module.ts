@@ -12,6 +12,9 @@ import { QuestionsByLlmModule } from 'src/questions-by-llm/questions-by-llm.modu
 import { VectorModule } from 'src/vector/vector.module';
 import { DbModule } from 'src/db/db.module';
 import { NotificationzModule } from 'src/notificationz/notificationz.module';
+import { AdaptiveAssessmentModule } from 'src/adaptive-assessment/adaptive-assessment.module';
+import { GenerationRequestsController } from './generation-requests.controller';
+import { GenerationRequestsService } from './generation-requests.service';
 
 @Module({
   imports: [
@@ -25,10 +28,14 @@ import { NotificationzModule } from 'src/notificationz/notificationz.module';
     VectorModule,
     DbModule,
     NotificationzModule,
+    // For an assessment's shortage: the minimum a gap-filling request must
+    // meet, and whether a finished one covered it.
+    AdaptiveAssessmentModule,
   ],
-  controllers: [QuestionsController],
+  controllers: [GenerationRequestsController, QuestionsController],
   providers: [
     QuestionsService,
+    GenerationRequestsService,
     QuestionsCrudService,
     QuestionsProcessor,
     QuestionIndexOutboxProcessor,

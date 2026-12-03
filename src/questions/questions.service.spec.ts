@@ -3,6 +3,7 @@ import { getQueueToken } from '@nestjs/bullmq';
 import { DRIZZLE_DB } from 'src/db/constant';
 import { QuestionsService } from './questions.service';
 import { GenerateQuestionsDto } from './dto/generate-questions.dto';
+import { GenerationRequestsService } from './generation-requests.service';
 
 function mockSelect(result: unknown[]) {
   const chain: any = {
@@ -23,6 +24,14 @@ describe('QuestionsService', () => {
     delete: jest.Mock;
   };
   let queue: { add: jest.Mock };
+  let requests: {
+    open: jest.Mock;
+    mine: jest.Mock;
+    assessmentShortage: jest.Mock;
+    queueingStopped: jest.Mock;
+    payloadForRetry: jest.Mock;
+    payloadForRemaining: jest.Mock;
+  };
 
   beforeEach(async () => {
     db = {
@@ -32,12 +41,21 @@ describe('QuestionsService', () => {
       delete: jest.fn(),
     };
     queue = { add: jest.fn().mockResolvedValue({ id: 'job-1' }) };
+    requests = {
+      open: jest.fn().mockResolvedValue({ id: 204 }),
+      mine: jest.fn().mockResolvedValue({ id: 190 }),
+      assessmentShortage: jest.fn(),
+      queueingStopped: jest.fn().mockResolvedValue(undefined),
+      payloadForRetry: jest.fn(),
+      payloadForRemaining: jest.fn(),
+    };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         QuestionsService,
         { provide: getQueueToken('llm-generation'), useValue: queue },
         { provide: DRIZZLE_DB, useValue: db },
+        { provide: GenerationRequestsService, useValue: requests },
       ],
     }).compile();
 

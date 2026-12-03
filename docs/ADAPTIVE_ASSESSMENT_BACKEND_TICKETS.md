@@ -64,6 +64,8 @@ These were settled after the tickets were written. The tickets below have been c
 | 23 | A retry or "Generate the remaining N" goes ahead, without its link, when the assessment it began from has been deleted. | BE-21, BE-22 |
 | 24 | An assessment of another org that holds a question (possible only from the earlier flow) counts toward its usage and keeps it from being deleted, but is not named. | BE-23, BE-24 |
 | 25 | `GET /questions` filters by difficulty ignoring case and spaces, as the topic counts do. | BE-06, BE-23 |
+| 26 | **The wizard's routes work only with assessments the wizard made**, the mirror of decision 20. An assessment of the earlier flow is not in the module's list, is not the one students are offered, cannot be opened, edited, started or deleted through `/adaptive-assessment`, and does not take the Baseline's place: the Baseline is the wizard's first assessment in the module. Without this, an earlier-flow assessment saved later hid a live wizard assessment from its students, and could be started through the new routes with no time limit. **What students did in an earlier assessment still counts toward their module grade.** Showing earlier assessments in the new list is part of BE-38. | BE-05, BE-15, BE-16, BE-26, BE-27, BE-38 |
+| 27 | An assessment is locked for editing by reading its own table alone (`SELECT … FOR UPDATE`), then its bootcamp. Postgres refuses `FOR UPDATE OF` a schema-qualified table and a plain `FOR UPDATE` across an outer join. | BE-05, BE-09, BE-11, BE-13, BE-14 |
 
 ---
 
@@ -1572,7 +1574,7 @@ Three branches are pushed and waiting. The redesign needs the first two.
 **Build**
 
 - Remove the old `/ai-assessment` routes the new frontend no longer calls, and the old mapping code.
-- Decide what happens to assessments created the old way: leave them readable, or mark them ended.
+- Decide what happens to assessments created the old way: leave them readable, or mark them ended. Until then the two flows are kept apart both ways (decisions 20 and 26 in section 0): each flow's routes see only its own assessments, and module grades count both.
 - Update the architecture document.
 
 **Done when**
@@ -1916,6 +1918,7 @@ Each has a default. Work follows the default unless someone decides otherwise.
 | **D15** | "Latest 3 graded chapters": chapters have no created date. | Latest by position in the module, then by id. |
 | **D16** | "One at a time" and "Bulk upload" in Create New MCQ: do they create Zuvy Eval questions, or Zuvy's own bank questions? | Zuvy's own. `POST /questions` already creates one Zuvy Eval question if it is needed. |
 | **D17** | An assessment that has ended still counts as the most recently saved one. If an older assessment of the module is still open, students see the ended one's "closed" card and cannot start the older one. Should the older one come back? | No: it stays as built. "Students only see the most recent one" is read literally, and an older version does not reappear by itself. To reopen the older one, save it again. Raised by the audit of 3 December 2026; awaiting the product owner. |
+| **D18** | **The app talks to the database over one shared connection** (`src/db/drizzle.provider.ts` creates a single `pg.Client`). Two requests that overlap in time share it, so a transaction of one is not isolated from the other: row locks and advisory locks do not make them take turns, and a rollback in one can undo the other's writes. Seen with a real Postgres engine: two violations reported at the same moment both fail and neither is recorded; a save and a submit sent together lose the saved answer. This is older than the redesign and affects the earlier flow's transactions too. | Move the provider to a connection pool (`pg.Pool`), so each transaction has a connection of its own. It needs a read-through of every transaction for code that uses the shared handle inside one, and a test against a database that accepts more than one connection. Not done; awaiting a go-ahead. |
 
 ---
 

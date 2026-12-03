@@ -6,7 +6,7 @@ import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions
 import { orderForStudent } from 'src/ai-assessment/student-question-order.util';
 import { scoreSubmission } from 'src/ai-assessment/submit-score.util';
 import { DRIZZLE_DB } from 'src/db/constant';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import { aiAssessment, madeByWizard } from 'src/db/schema/ai-assessment';
 import {
   ViolationType,
   aiAssessmentViolations,
@@ -287,8 +287,7 @@ export class AttemptService {
       const [started] = await tx
         .update(studentAssessment)
         .set({
-          // A row the earlier flow assigned a set to keeps that set.
-          questionSetId: row!.questionSetId ?? chosen.setId,
+          questionSetId: chosen.setId,
           startedAt: startedAt.toISOString(),
           deadlineAt:
             deadlineFor(
@@ -818,7 +817,13 @@ export class AttemptService {
     const [row] = await this.db
       .select()
       .from(aiAssessment)
-      .where(and(eq(aiAssessment.id, id), isNull(aiAssessment.deletedAt)))
+      .where(
+        and(
+          eq(aiAssessment.id, id),
+          isNull(aiAssessment.deletedAt),
+          madeByWizard(),
+        ),
+      )
       .limit(1);
     if (!row) {
       throw fail(
@@ -838,6 +843,7 @@ export class AttemptService {
         and(
           eq(aiAssessment.moduleId, moduleId),
           isNull(aiAssessment.deletedAt),
+          madeByWizard(),
         ),
       );
   }

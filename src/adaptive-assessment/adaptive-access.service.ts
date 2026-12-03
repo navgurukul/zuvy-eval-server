@@ -3,7 +3,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { isSuperAdmin } from 'src/auth/staff.guard';
 import { DRIZZLE_DB } from 'src/db/constant';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import { aiAssessment, madeByWizard } from 'src/db/schema/ai-assessment';
 import {
   zuvyBootcampsRO,
   zuvyOrganizationsRO,
@@ -132,7 +132,13 @@ export class AdaptiveAccessService {
     const [assessment] = await tx
       .select()
       .from(aiAssessment)
-      .where(and(eq(aiAssessment.id, id), isNull(aiAssessment.deletedAt)))
+      .where(
+        and(
+          eq(aiAssessment.id, id),
+          isNull(aiAssessment.deletedAt),
+          madeByWizard(),
+        ),
+      )
       .limit(1)
       .for('update');
     if (!assessment) return this.owned([], caller);
@@ -156,7 +162,13 @@ export class AdaptiveAccessService {
         zuvyBootcampsRO,
         eq(zuvyBootcampsRO.id, aiAssessment.bootcampId),
       )
-      .where(and(eq(aiAssessment.id, id), isNull(aiAssessment.deletedAt)))
+      .where(
+        and(
+          eq(aiAssessment.id, id),
+          isNull(aiAssessment.deletedAt),
+          madeByWizard(),
+        ),
+      )
       .limit(1);
   }
 

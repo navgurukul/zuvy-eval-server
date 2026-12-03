@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { and, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { DRIZZLE_DB } from 'src/db/constant';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
+import { aiAssessment, madeByWizard } from 'src/db/schema/ai-assessment';
 import { questionGenerationRequests } from 'src/db/schema/generationRequest';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
 import { usersRO } from 'src/db/schema/zuvy-readonly.schema';
@@ -189,6 +189,7 @@ export class AdaptiveAssessmentService {
           and(
             eq(aiAssessment.moduleId, module.moduleId),
             isNull(aiAssessment.deletedAt),
+            madeByWizard(),
           ),
         )
         .limit(1);
@@ -683,7 +684,7 @@ export class AdaptiveAssessmentService {
     }
   }
 
-  /** The module's assessments that are not deleted. */
+  /** The module's assessments that the wizard made and are not deleted. */
   private moduleAssessments(moduleId: number) {
     return this.db
       .select()
@@ -692,6 +693,7 @@ export class AdaptiveAssessmentService {
         and(
           eq(aiAssessment.moduleId, moduleId),
           isNull(aiAssessment.deletedAt),
+          madeByWizard(),
         ),
       );
   }

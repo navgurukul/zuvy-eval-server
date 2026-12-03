@@ -1,6 +1,6 @@
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { Many, isNull, relations, sql } from 'drizzle-orm';
+import { Many, isNotNull, isNull, relations, sql } from 'drizzle-orm';
 import {
   pgTable,
   jsonb,
@@ -109,3 +109,15 @@ export const aiAssessment = main.table("ai_assessment", {
  * assessment up adds this to its condition.
  */
 export const madeByEarlierFlow = () => isNull(aiAssessment.wizardStep);
+
+/**
+ * An assessment made by the redesigned wizard, under /adaptive-assessment.
+ *
+ * The other half of the same rule. The wizard's routes pass over an
+ * assessment of the earlier flow: it has no time limit, pass mark or level
+ * signal for an attempt to run on, and counted as "the most recent one" it
+ * would hide a live assessment of the wizard from its students. What
+ * students did in an earlier assessment still counts toward their module
+ * grade; that is read by module, not through this.
+ */
+export const madeByWizard = () => isNotNull(aiAssessment.wizardStep);

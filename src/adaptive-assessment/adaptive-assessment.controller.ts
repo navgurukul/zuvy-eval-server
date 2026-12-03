@@ -287,6 +287,19 @@ export class AdaptiveAssessmentController {
     );
   }
 
+  @Post('assessments/:id/end')
+  @HttpCode(200)
+  @ApiOperation({
+    summary:
+      'End a live assessment now. Attempts in progress are scored from what was saved.',
+  })
+  async endNow(@Param('id') id: string, @Req() req) {
+    return this.service.endNow(
+      idParam(id, 'id'),
+      await this.access.staffCaller(req),
+    );
+  }
+
   @Delete('assessments/:id')
   @ApiOperation({
     summary:

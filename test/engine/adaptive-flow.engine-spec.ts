@@ -1288,3 +1288,40 @@ describe('time running out', () => {
     );
   });
 });
+
+describe('ending a live assessment now', () => {
+  it('ends one published with no end time, scores the open attempt, and lets it be deleted', async () => {
+    // As "Publish now" leaves it when no end is given.
+    await engine.db
+      .update(aiAssessment)
+      .set({ endDatetime: null })
+      .where(eq(aiAssessment.id, baselineId));
+    const [kabir] = await enrol(engine.db, 504, 1);
+    const attempt = await s.attempts.start(baselineId, kabir);
+    await s.attempts.saveAnswer(
+      baselineId,
+      attempt.questions[0].questionId,
+      1,
+      kabir,
+    );
+    expect(
+      await codeOf(s.assessments.remove(baselineId, { confirm: true }, STAFF)),
+    ).toBe('ASSESSMENT_LIVE_LOCKED');
+
+    const ended = await s.assessments.endNow(baselineId, STAFF);
+
+    expect(ended.displayStatus).toBe('ended');
+    const list = await s.reports.submissions(baselineId, STAFF);
+    expect(list.submissions.find((x) => x.studentId === kabir)).toMatchObject({
+      status: 'submitted',
+      submissionType: 'timer',
+    });
+    expect(await codeOf(s.assessments.endNow(baselineId, STAFF))).toBe(
+      'NOT_LIVE',
+    );
+    expect(
+      (await s.assessments.remove(baselineId, { confirm: true }, STAFF))
+        .deleted,
+    ).toBe(true);
+  });
+});

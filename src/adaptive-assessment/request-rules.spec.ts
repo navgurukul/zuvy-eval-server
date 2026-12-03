@@ -2,6 +2,7 @@ import { AdaptiveAccessService } from './adaptive-access.service';
 import { idParam } from './adaptive-assessment.controller';
 import {
   ChangeScheduleDto,
+  CheckDistributionDto,
   CreateAssessmentDto,
   ProposeDistributionDto,
   PublishDto,
@@ -72,6 +73,27 @@ describe('the settings body', () => {
     });
 
     expect(result?.fields.join(' ')).toMatch(/proctoring\.copyPaste/);
+  });
+});
+
+describe('the counts in a distribution table', () => {
+  const table = (easy: number) => ({
+    distribution: [{ topicId: 1, easy, medium: 4, hard: 2 }],
+  });
+
+  it('are accepted up to what a set may hold', async () => {
+    expect(await refusal(CheckDistributionDto, table(200))).toBeNull();
+  });
+
+  it('are refused above it: a huge count froze the server', async () => {
+    // 5e34 is a whole number to JavaScript, so it passed, and the planner
+    // then looped for ever sharing out the common questions.
+    for (const easy of [201, 5e34]) {
+      const result = await refusal(CheckDistributionDto, table(easy));
+
+      expect(result?.code).toBe('VALIDATION_FAILED');
+      expect(result?.fields.join(' ')).toMatch(/easy/);
+    }
   });
 });
 

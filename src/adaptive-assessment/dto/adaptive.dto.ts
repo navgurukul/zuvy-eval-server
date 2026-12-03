@@ -105,16 +105,21 @@ export class DistributionRowDto {
   @Max(MAX_ID)
   topicId: number;
 
+  // Capped at the most a set may hold: without a limit, counts too large
+  // to count in whole numbers sent the planner into a loop that never ends.
   @IsInt()
   @Min(0)
+  @Max(200)
   easy: number;
 
   @IsInt()
   @Min(0)
+  @Max(200)
   medium: number;
 
   @IsInt()
   @Min(0)
+  @Max(200)
   hard: number;
 }
 

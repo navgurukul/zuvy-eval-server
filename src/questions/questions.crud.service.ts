@@ -56,6 +56,35 @@ const ELSEWHERE: UsedIn = {
 /** Where one question is used: how many assessments, and those to name. */
 type Usage = { count: number; assessments: UsedIn[] };
 
+/**
+ * What is wrong with a question's options and answer key, or null.
+ *
+ * Nothing checked them: a correct option of 5 on a question with four was
+ * stored, and no student could ever be marked right on it.
+ */
+export function answerProblem(
+  options: unknown,
+  correctOption: unknown,
+): string | null {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) {
+    return 'options must be an object of option number to text';
+  }
+  if (
+    Object.values(options).some(
+      (text) => typeof text !== 'string' || !text.trim(),
+    )
+  ) {
+    return 'every option needs its text';
+  }
+  if (
+    !Number.isInteger(correctOption) ||
+    !Object.keys(options).includes(String(correctOption))
+  ) {
+    return 'correctOption must be the number of one of the options';
+  }
+  return null;
+}
+
 @Injectable()
 export class QuestionsCrudService {
   private readonly logger = new Logger(QuestionsCrudService.name);
@@ -69,6 +98,8 @@ export class QuestionsCrudService {
     if (!orgId) {
       throw new BadRequestException('orgId is required');
     }
+    const problem = answerProblem(dto?.options, dto?.correctOption);
+    if (problem) throw new BadRequestException(problem);
 
     // Queued for indexing in the same transaction as the insert, exactly as
     // generated questions are.
@@ -295,6 +326,13 @@ export class QuestionsCrudService {
 
       if (!row) {
         throw new NotFoundException('Question not found');
+      }
+      // Checked on the row as the edit leaves it, so a new answer key is
+      // held against the options it will sit beside. Refusing here undoes
+      // the edit: it is inside the transaction.
+      if ('options' in patch || 'correctOption' in patch) {
+        const problem = answerProblem(row.options, row.correctOption);
+        if (problem) throw new BadRequestException(problem);
       }
 
       if (reindex) {

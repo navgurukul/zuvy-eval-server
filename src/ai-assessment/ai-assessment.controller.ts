@@ -517,6 +517,21 @@ export class AiAssessmentController {
     if (Number.isNaN(aiAssessmentId)) {
       throw new HttpException('Invalid assessment id', HttpStatus.BAD_REQUEST);
     }
+    // No pipe checks this body. Without a start the assessment was marked
+    // scheduled with none, which shows it to no student, ever.
+    const start = new Date(dto?.startDatetime).getTime();
+    if (!dto?.startDatetime || Number.isNaN(start)) {
+      throw new HttpException(
+        'startDatetime is required',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    if (dto.endDatetime && !(new Date(dto.endDatetime).getTime() > start)) {
+      throw new HttpException(
+        'endDatetime must be after startDatetime',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
     return this.aiAssessmentCrudService.scheduleAssessment(
       aiAssessmentId,
       dto.startDatetime,

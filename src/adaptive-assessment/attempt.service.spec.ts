@@ -590,6 +590,24 @@ describe('submitting', () => {
     expect(result.score).toBe(2);
   });
 
+  it('keeps a saved answer when the submit names its question with no choice', async () => {
+    const saved = [
+      { questionId: 100, selectedOption: 1 },
+      { questionId: 101, selectedOption: 1 },
+    ];
+    const { service } = build([[LIVE], [RUNNING], SET, saved, BANDS]);
+
+    // 100 arrives with no choice at all and stands as saved; 101 is
+    // cleared on purpose, with an explicit null.
+    const result = await service.submit(
+      15,
+      [{ questionId: 100 }, { questionId: 101, selectedOption: null }],
+      STUDENT,
+    );
+
+    expect(result.score).toBe(1);
+  });
+
   it('ignores a question from outside the set', async () => {
     const { service } = build([[LIVE], [RUNNING], SET, [], BANDS]);
 

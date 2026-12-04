@@ -77,6 +77,7 @@ export class AiAssessmentCrudService {
 
   async findAll(
     userId: number,
+    orgId: number | null,
     bootcampId?: number | string,
     chapterId?: number | string,
     moduleId?: number | string,
@@ -112,6 +113,9 @@ export class AiAssessmentCrudService {
 
     const conditions = [
       madeByEarlierFlow(),
+      // Every org's assessments, drafts included, used to be listed to
+      // whoever asked.
+      inOrg(orgId),
       hasBootcampFilter
         ? eq(aiAssessment.bootcampId, parsedBootcampId)
         : undefined,

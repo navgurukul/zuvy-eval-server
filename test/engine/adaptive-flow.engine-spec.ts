@@ -988,7 +988,9 @@ describe('the earlier flow, beside the wizard', () => {
     );
     expect(
       (
-        (await s.earlierStaff.findAll(STAFF.userId)) as Array<{ id: number }>
+        (await s.earlierStaff.findAll(STAFF.userId, ORG)) as Array<{
+          id: number;
+        }>
       ).map((a) => a.id),
     ).toEqual([earlier.id]);
 
@@ -1182,6 +1184,15 @@ describe('the earlier flow, beside the wizard', () => {
       expect(await codeOf(act())).toBe('NotFoundException');
     }
     expect(await statusNow()).toBe('published');
+    // Nor is it in their list, though it is in its own org's.
+    const listFor = async (orgId: number) =>
+      (
+        (await s.earlierStaff.findAll(STAFF.userId, orgId)) as Array<{
+          id: number;
+        }>
+      ).map((a) => a.id);
+    expect(await listFor(OTHER_ORG)).toEqual([]);
+    expect(await listFor(ORG)).toContain(theirs.id);
     // Nor may they make an assessment in one of its courses.
     expect(
       await codeOf(

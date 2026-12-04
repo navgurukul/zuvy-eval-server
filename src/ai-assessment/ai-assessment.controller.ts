@@ -23,7 +23,6 @@ import {
   PublishAssessmentDto,
   ScoreSubmitDto,
 } from './dto/create-ai-assessment.dto';
-import { UpdateAiAssessmentDto } from './dto/update-ai-assessment.dto';
 import {
   ApiBearerAuth,
   ApiTags,

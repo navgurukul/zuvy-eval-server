@@ -12,7 +12,6 @@ import {
   CreateAiAssessmentDto,
   GenerateAssessmentDto,
 } from './dto/create-ai-assessment.dto';
-import { UpdateAiAssessmentDto } from './dto/update-ai-assessment.dto';
 import { zuvyBatchEnrollments, users } from 'src/db/schema/parentSchema';
 import { questionStudentAnswerRelation } from 'src/db/schema/questionStdAns';
 import { studentAnswers } from 'src/db/schema/studentAnswer';

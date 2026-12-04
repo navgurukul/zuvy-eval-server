@@ -5,9 +5,25 @@
 | **For** | Frontend developers building the redesigned Adaptive Assessment screens |
 | **Backend** | `zuvy-eval-server`, branch `dev` |
 | **Design** | *Adaptive Assessment Workflow Redesign.pdf*, 28 pages. "p3" below means page 3 of it. |
-| **Updated** | 3 December 2026 |
+| **Updated** | 4 December 2026 |
 
 Every response in this guide is a real response from the server. They were captured by running the whole flow with the design's own example: the module "JavaScript Fundamentals", the assessment "JS Functions & Async — Adaptive Check", three topics, and a shortage of 28 questions. Long lists are cut short and say how many items were left out.
+
+## What changed on 4 December 2026
+
+If you read the version of 3 December, these are the differences:
+
+| Change | Section |
+|---|---|
+| **New route:** `POST /adaptive-assessment/assessments/:id/end`, to end a live assessment now | 4.1 |
+| **The result page:** which answers were right is held back until the assessment has ended. Check the new field `answersVisible` | 7.6 |
+| A topic that has questions, or is selected by an assessment, can no longer be renamed | 6.3 |
+| Each count in the distribution table is at most 200 | 3.4 |
+| A submit entry with no `selectedOption` leaves the saved answer as it was | 7.5 |
+| A token that Zuvy has logged out is refused | 1.1 |
+| Some earlier routes no longer exist, and `GET /ai-assessment` is for staff only | 1.6 |
+
+The two result samples in 7.6 were not captured again: they are the response captured on 3 December with the new field as the server now returns it.
 
 ## How this guide is arranged
 
@@ -27,6 +43,7 @@ Every response in this guide is a real response from the server. They were captu
 - Send the Zuvy token on every call: `Authorization: Bearer <token>`.
 - **Staff routes** need one of the roles `super_admin`, `admin`, `instructor`, `ops`. A student token gets `403` with code `STAFF_ONLY`.
 - **Student routes** take any signed-in user. The student is always the user of the token. There is no student id to send.
+- **A token that Zuvy has logged out is refused** with `401`, as an expired one is, and with no `code`: sign the user in again. It can take up to a minute after the logout to take effect here.
 
 ### 1.2 The organisation
 
@@ -135,6 +152,15 @@ The `/ai-assessment/*` routes still serve assessments made the earlier way. The 
 
 Do not call an earlier route from a new screen.
 
+Some earlier routes, none of which the client called, were removed on 4 December 2026:
+
+- `POST /ai-assessment/submit`. The student's submit, `POST /ai-assessment/submit-score`, is unchanged.
+- `POST /ai-assessment/audio` and `GET /storage/audio/:studentId/:assessmentId`.
+- `POST /llm`.
+- Everything under `/questions-by-llm`.
+
+`GET /ai-assessment` is now for staff only, and lists the assessments of the caller's own organisation. A super admin sees every organisation's.
+
 ### 1.7 Live updates
 
 The existing socket.io connection (signed in with the token) carries one new event:
@@ -168,6 +194,7 @@ Polling that route every few seconds while a request is `generating` works as we
 | p7 | `PATCH /adaptive-assessment/assessments/:id/settings` | Pass mark, time limit, proctoring |
 | p8 | `POST /adaptive-assessment/assessments/:id/publish` | Publish now, schedule, save as draft |
 | p9 | `PATCH /adaptive-assessment/assessments/:id/schedule` | "Change schedule" |
+| not in the design | `POST /adaptive-assessment/assessments/:id/end` | End a live assessment now |
 | p11 | `DELETE /adaptive-assessment/assessments/:id` | Delete |
 
 ### Instructor: reports
@@ -691,6 +718,8 @@ It returns a proposed table and that table's check:
 }
 ```
 
+Each of `easy`, `medium` and `hard` is a whole number from 0 to 200. More than that is a `VALIDATION_FAILED`, here and in the table sent to `PUT …/blueprint`.
+
 It returns the same `check` object as above. Everything on the step is drawn from it:
 
 | On the page | From |
@@ -1122,6 +1151,15 @@ After scheduling, the assessment object is complete. This is all of it:
 
 **Change schedule:** `PATCH /adaptive-assessment/assessments/:id/schedule` with `{ "startDatetime": "…", "endDatetime": "…" }`. It works only while the assessment is scheduled and has not gone live: `409 NOT_SCHEDULED` for a draft, `409 ASSESSMENT_LIVE_LOCKED` once live, and the `SCHEDULE_*` codes of section 3.8.
 
+**End now.** `POST /adaptive-assessment/assessments/:id/end`, with no body → `200`. It returns the assessment object, with `schedule.endDatetime` set to now and `displayStatus: "ended"`.
+
+The design has no button for this. The route exists because an assessment published with no end time stays live for ever, and a live assessment can be neither edited nor deleted.
+
+- Attempts in progress are submitted for their students at once, scored from what they had saved, with `submissionType: "timer"`.
+- Once it has ended, the assessment can be deleted (4.2), and students see which answers were right (7.6).
+- It cannot be undone. An ended assessment cannot be reopened or edited.
+- `409 NOT_LIVE` unless `displayStatus` is `published`.
+
 **Editing is locked once live.** When `locked` is true, every editing route returns:
 
 ```json
@@ -1163,7 +1201,7 @@ Nothing students did is removed: their attempts, answers and grades stay, and th
 | Code | HTTP | Meaning |
 |---|---|---|
 | `CONFIRMATION_REQUIRED` | 400 | `confirm` was not `true` |
-| `ASSESSMENT_LIVE_LOCKED` | 409 | It is live. It can be deleted before it opens and after it ends. The row's `canDelete` says which |
+| `ASSESSMENT_LIVE_LOCKED` | 409 | It is live. It can be deleted before it opens and after it ends. The row's `canDelete` says which. To delete a live one, end it first (4.1) |
 
 ### 4.3 Module grades (p12)
 
@@ -1398,7 +1436,7 @@ This is the request the dialog sends when it is filling an assessment's shortage
 | Field | Rule |
 |---|---|
 | `topicConfigurations[]` | One entry per topic |
-| `.topicName`, `.topicDescription` | The topic as in the topic list |
+| `.topicName`, `.topicDescription` | The topic as in the topic list. The name is at most 255 characters |
 | `.questionCounts` | `easy`, `medium`, `hard`. They must add up to `.totalQuestions` |
 | `.subtopics` | Optional list of names |
 | `numberOfQuestions` | The total. At most 500 in one request |
@@ -1411,7 +1449,7 @@ This is the request the dialog sends when it is filling an assessment's shortage
 {
   "message": "Question generation jobs enqueued. You are not blocked.",
   "totalJobs": 3,
-  "jobIds": ["job-1", "job-2", "job-3"],
+  "jobIds": ["gen-1-0", "gen-1-1", "gen-1-2"],
   "generationRequestId": 1,
   "status": "generating",
   "totalRequested": 28
@@ -1804,7 +1842,10 @@ A name the organisation already has, in any letter case or spacing (`409`). `det
 
 Also: `PATCH /topic/:id` (the same refusal when renaming onto an existing name), `POST /topic/:id/subtopics` with `{ "subtopic": "Name" }`, and `DELETE /topic/:id` → `{ "id": 5, "deleted": true }`.
 
-A topic with questions in the bank, or selected by an assessment, is not deleted (`409`):
+A topic with questions in the bank, or selected by an assessment, is neither deleted nor renamed (`409`). Questions and assessment tables find a topic by its name, so a new name would cut it off from them.
+
+- A rename that only changes letter case or spacing is allowed, and so is renaming a topic nothing uses.
+- For a rename the message ends "cannot be renamed"; `details` is the same.
 
 ```json
 {
@@ -2063,6 +2104,8 @@ When `autoSubmitted` is true, stop the attempt and show the completed card. `cou
 
 `answers` is optional. Everything saved with "Save & Next" is already on the server; anything sent here is laid over it. An empty body submits what was saved.
 
+An entry with no `selectedOption` at all is passed over, and the saved answer for that question stands. To clear an answer, send `"selectedOption": null`.
+
 ```json
 {
   "score": 13,
@@ -2084,6 +2127,17 @@ When `autoSubmitted` is true, stop the attempt and show the completed card. `cou
 
 **`GET /adaptive-assessment/student/assessments/:id/result`**
 
+Which answers were right is held back while classmates can still take the assessment. One set's answer key is the key for everyone still to sit it. The field `answersVisible` says which of the two the page has:
+
+| `answersVisible` | When | `correctOption` and `isCorrect` |
+|---|---|---|
+| `false` | The assessment is still open | Both are `null` on every question |
+| `true` | The assessment has ended | Filled in |
+
+While it is `false`, show the score and the student's own choices, with a line such as "Correct answers will be shown when the assessment ends" in place of the ticks and crosses. **Do not read `isCorrect: null` as wrong.** An assessment with no end time stays open until an instructor ends it (4.1).
+
+While the assessment is open:
+
 ```json
 {
   "assessmentId": 1,
@@ -2095,6 +2149,41 @@ When `autoSubmitted` is true, stop the attempt and show the completed card. `cou
   "passingPercentage": 60,
   "submittedAt": "2026-12-03T10:13:17.073Z",
   "submissionType": "manual",
+  "answersVisible": false,
+  "questions": [
+    {
+      "questionId": 14,
+      "position": 1,
+      "question": "JavaScript Basics: sample medium question 2",
+      "options": {
+        "1": "First option",
+        "2": "Second option",
+        "3": "Third option",
+        "4": "Fourth option"
+      },
+      "selectedOption": 1,
+      "correctOption": null,
+      "isCorrect": null
+    },
+    // … 19 more
+  ]
+}
+```
+
+After it has ended:
+
+```json
+{
+  "assessmentId": 1,
+  "title": "JS Fundamentals Checkpoint",
+  "score": 13,
+  "totalQuestions": 20,
+  "percentage": 65,
+  "passed": true,
+  "passingPercentage": 60,
+  "submittedAt": "2026-12-03T10:13:17.073Z",
+  "submissionType": "manual",
+  "answersVisible": true,
   "questions": [
     {
       "questionId": 14,
@@ -2226,13 +2315,14 @@ Returned by create, get, details, settings, publish and schedule, and as `assess
 | `SETTINGS_INCOMPLETE` | 409 | Publish. `details.missing` |
 | `SCHEDULE_START_REQUIRED`, `SCHEDULE_END_REQUIRED`, `SCHEDULE_END_INVALID`, `SCHEDULE_START_IN_PAST`, `SCHEDULE_END_IN_PAST`, `SCHEDULE_END_BEFORE_START` | 400 | Publish, change schedule |
 | `NOT_SCHEDULED` | 409 | Change schedule |
+| `NOT_LIVE` | 409 | End now, for an assessment that is not live |
 | `CONFIRMATION_REQUIRED` | 400 | Delete |
 | `BELOW_ASSESSMENT_MINIMUM` | 400 | Generate. `details.below` |
 | `GENERATION_REQUEST_NOT_FOUND` | 404 | Not this person's request |
 | `GENERATION_NOT_FINISHED`, `GENERATION_NOT_FAILED`, `GENERATION_NO_GAPS` | 409 | Dismiss, retry, generate remaining |
 | `QUESTION_IN_USE` | 409 | Delete a question. `details.usedIn` |
 | `TOPIC_EXISTS` | 409 | Add or rename a topic. `details.topicId` |
-| `TOPIC_IN_USE` | 409 | Delete a topic |
+| `TOPIC_IN_USE` | 409 | Delete or rename a topic. `details.questions`, `details.assessments` |
 | `NOT_ENROLLED` | 403 | Student routes |
 | `ASSESSMENT_NOT_OPEN`, `ASSESSMENT_ENDED` | 409 | Start |
 | `ATTEMPT_NOT_FOUND` | 404 | Save, violation or submit before starting; a submission that does not exist |
@@ -2245,6 +2335,9 @@ Returned by create, get, details, settings, publish and schedule, and as `assess
 - **A Baseline has one set.** Hide the level signal and the set tabs, and expect `pool.setCount: 1`, `levelCode: null`, `common: 0`.
 - **Scheduling a new assessment hides the one before it at once**, even while the older one is still live. Students see only the most recently saved.
 - **Editing a scheduled assessment can send it back to draft** (section 4.1).
+- **The result hides which answers were right until the assessment has ended.** Check `answersVisible` before drawing ticks and crosses; `isCorrect: null` does not mean wrong (section 7.6).
+- **An assessment published with no end time never ends by itself.** Until someone ends it (section 4.1) it cannot be edited or deleted, and its students never see the right answers.
+- **A topic in use cannot be renamed**, only one that has no questions and is in no assessment (section 6.3).
 - **`current` is wrapped:** `{ "request": null }`, not a bare `null`.
 - **DELETE of an assessment needs a JSON body.**
 - **Numbers are numbers.** `"20"` is refused where `20` is expected.
@@ -2268,3 +2361,4 @@ Run this once on dev, in order. Each step is one screen of the design.
 8. **Generate missing questions**. Watch the badge go from `generating` to `completed`, then **Go back to Assessment Generation**: `canBuild` is true.
 9. Build: six sets. Schedule it. In the list it is `current` and the first one is `hidden_newer_saved`.
 10. Delete a draft with `{ "confirm": true }`.
+11. As the student of step 5, open `result`: `answersVisible` is `false` and no question says which option was right. As staff, end the first assessment with `POST …/end`. The student's `result` now has `answersVisible: true`, and the assessment can be deleted.

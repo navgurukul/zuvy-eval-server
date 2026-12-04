@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Controller,
+  ForbiddenException,
   Get,
   Post,
   Body,
@@ -36,7 +37,8 @@ import {
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { resolveOrgId } from 'src/auth/resolve-org-id';
-import { StaffGuard } from 'src/auth/staff.guard';
+import { StaffGuard, isStaff } from 'src/auth/staff.guard';
+import { isOwnStudentId } from 'src/storage/storage.controller';
 import {
   createAiAssessmentBootcamp,
   mapQuestionsExample,
@@ -363,6 +365,7 @@ export class AiAssessmentController {
     @Body('language') language: string,
     @Body('studentId') studentId: string,
     @Body('assessmentId') assessmentId: string,
+    @Req() req: { user?: { sub?: unknown } },
   ) {
     if (!text?.trim()) {
       throw new HttpException('Text is required', HttpStatus.BAD_REQUEST);
@@ -372,6 +375,11 @@ export class AiAssessmentController {
         'studentId and assessmentId are required',
         HttpStatus.BAD_REQUEST,
       );
+    }
+    // The recording is stored under the student id in the body. Unchecked,
+    // any student could replace a classmate's feedback with any words.
+    if (!isStaff(req.user) && !isOwnStudentId(req.user?.sub, studentId)) {
+      throw new ForbiddenException('You can only create audio for yourself.');
     }
 
     try {

@@ -7,6 +7,7 @@ import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { AiAssessmentController } from 'src/ai-assessment/ai-assessment.controller';
 import { QuestionExplanationService } from 'src/ai-assessment/question-explanation.service';
 import { LevelController } from 'src/level/level.controller';
+import { QuestionsEvaluationController } from 'src/questions-by-llm/question-evaluation.controller';
 import { QuestionsController } from 'src/questions/questions.controller';
 import {
   StorageController,
@@ -220,6 +221,72 @@ describe('fetching a student audio recording', () => {
     expect(isOwnStudentId('501', ' 501 ')).toBe(true);
     expect(isOwnStudentId(undefined, '501')).toBe(false);
     expect(isOwnStudentId('', '')).toBe(false);
+  });
+});
+
+describe("reading a student's evaluation", () => {
+  // The student id comes from the path. Nothing compared it with the
+  // caller, so any student could read a classmate's answers and feedback.
+  const controller = new QuestionsEvaluationController(
+    {} as never,
+    {
+      findOneByStudentId: (studentId: number, aiAssessmentId: number) => ({
+        of: `${studentId}/${aiAssessmentId}`,
+      }),
+    } as never,
+  );
+  const read = (studentId: string, user: unknown) =>
+    controller.findOne(studentId as never, '7' as never, { user } as never);
+
+  it('lets a student read their own', () => {
+    expect(read('501', student)).toEqual({ of: '501/7' });
+  });
+
+  it("refuses a student another student's", () => {
+    expect(() => read('777', student)).toThrow(ForbiddenException);
+  });
+
+  it("lets staff read any student's", () => {
+    expect(read('777', instructor)).toEqual({ of: '777/7' });
+  });
+});
+
+describe("making a student's audio feedback", () => {
+  // It is stored under the student id sent in the body, so a student could
+  // replace a classmate's recording with any words they liked.
+  function build() {
+    const made = jest.fn(() => Promise.resolve({ audioUrl: 'wug.mp3' }));
+    const controller = new AiAssessmentController(
+      { generateAudioSummary: made } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const make = (studentId: string, user: unknown) =>
+      controller.generateAudio('lorp', 'hi', studentId, '7', { user } as never);
+    return { make, made };
+  }
+
+  it('lets a student make their own', async () => {
+    const { make, made } = build();
+
+    expect(await make('501', student)).toEqual({ audioUrl: 'wug.mp3' });
+    expect(made).toHaveBeenCalledWith('lorp', 'hi', '501', '7');
+  });
+
+  it("refuses a student another student's, before anything is made", async () => {
+    const { make, made } = build();
+
+    await expect(make('777', student)).rejects.toThrow(ForbiddenException);
+    expect(made).not.toHaveBeenCalled();
+  });
+
+  it("lets staff make any student's", async () => {
+    const { make, made } = build();
+
+    await make('777', instructor);
+    expect(made).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -177,6 +177,7 @@ export class AiAssessmentController {
     enum: ['draft', 'scheduled', 'published'],
   })
   @ApiResponse({ status: 200, description: 'List of AI assessments.' })
+  @UseGuards(StaffGuard)
   findAll(
     @Req() req,
     @Query('bootcampId') bootcampId?: number,
@@ -187,6 +188,7 @@ export class AiAssessmentController {
     const userId = req.user?.sub;
     return this.aiAssessmentCrudService.findAll(
       userId,
+      staffOrgOf(req),
       bootcampId,
       chapterId,
       moduleId,

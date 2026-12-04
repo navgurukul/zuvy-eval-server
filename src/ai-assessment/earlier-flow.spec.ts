@@ -53,12 +53,19 @@ describe('the earlier staff routes', () => {
     const all = staff([[]]);
     const filtered = staff([[]]);
 
-    await all.service.findAll(7);
-    await filtered.service.findAll(7, 1040, undefined, 896, 'draft');
+    await all.service.findAll(7, 4);
+    await filtered.service.findAll(7, 4, 1040, undefined, 896, 'draft');
 
     expect(textOf(all.log.conditions[0])).toContain(ONLY_ITS_OWN);
     expect(textOf(filtered.log.conditions[0])).toContain(ONLY_ITS_OWN);
-    expect(valuesIn(filtered.log.conditions[0])).toEqual([1040, 896, 'draft']);
+    // Of the caller's org, then the filters.
+    expect(textOf(all.log.conditions[0])).toContain('"organization_id" =');
+    expect(valuesIn(filtered.log.conditions[0])).toEqual([
+      4,
+      1040,
+      896,
+      'draft',
+    ]);
   });
 
   it('do not find an assessment of the redesign to draft, schedule or publish', async () => {

@@ -71,3 +71,21 @@ export class StaffGuard implements CanActivate {
     });
   }
 }
+
+/**
+ * Lets a super admin through and refuses everyone else with a 403.
+ *
+ * For what reaches across orgs. Runs after JwtAuthGuard, as StaffGuard does.
+ */
+@Injectable()
+export class SuperAdminGuard implements CanActivate {
+  canActivate(context: ExecutionContext): boolean {
+    if (isSuperAdmin(context.switchToHttp().getRequest()?.user)) return true;
+    throw new ForbiddenException({
+      statusCode: 403,
+      code: 'SUPER_ADMIN_ONLY',
+      message: 'This action is only for super admins.',
+      error: 'Forbidden',
+    });
+  }
+}

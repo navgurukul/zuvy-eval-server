@@ -12,7 +12,13 @@ import { TopicController } from 'src/topic/topic.controller';
 import { VectorController } from 'src/vector/vector.controller';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
 import { resolveOrgId, staffOrgOf } from './resolve-org-id';
-import { StaffGuard, isStaff, isSuperAdmin, rolesOf } from './staff.guard';
+import {
+  StaffGuard,
+  SuperAdminGuard,
+  isStaff,
+  isSuperAdmin,
+  rolesOf,
+} from './staff.guard';
 
 /**
  * Students could call every instructor endpoint, /vector and
@@ -112,6 +118,8 @@ describe('which routes are staff-only', () => {
   it('keeps students out of authoring, preview and publishing', () => {
     for (const method of [
       'create',
+      // Listed every org's assessments, drafts included, to any student.
+      'findAll',
       'getQuestionSetsForInstructor',
       'draftAssessment',
       'scheduleAssessment',
@@ -130,7 +138,6 @@ describe('which routes are staff-only', () => {
   it('leaves every student route open to students', () => {
     for (const method of [
       'submitScore',
-      'findAll',
       'findAllAssessmentOfAStudent',
       'getSubmitScoreResult',
       'getAssessmentTimeStatus',
@@ -178,8 +185,18 @@ describe('which routes are staff-only', () => {
     }
   });
 
-  it('puts /vector behind login and staff', () => {
-    expect(guardsOn(VectorController)).toEqual([JwtAuthGuard, StaffGuard]);
+  it('puts /vector behind login and super admin', () => {
+    // Its entries carry no org, so staff of one could delete another's.
+    expect(guardsOn(VectorController)).toEqual([JwtAuthGuard, SuperAdminGuard]);
+    const ctx = (user: unknown) =>
+      ({
+        switchToHttp: () => ({ getRequest: () => ({ user }) }),
+      }) as unknown as ExecutionContext;
+    const guard = new SuperAdminGuard();
+    expect(guard.canActivate(ctx(superAdmin))).toBe(true);
+    for (const user of [instructor, student, undefined]) {
+      expect(() => guard.canActivate(ctx(user))).toThrow(ForbiddenException);
+    }
   });
 });
 

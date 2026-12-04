@@ -16,7 +16,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
-import { StaffGuard } from 'src/auth/staff.guard';
+import { SuperAdminGuard } from 'src/auth/staff.guard';
 import { VectorService } from './vector.service';
 import { UpsertVectorsDto, EnsureCollectionDto } from './dto/create-vector.dto';
 import { UpdateVectorDto } from './dto/update-vector.dto';
@@ -26,10 +26,12 @@ import type { IVectorStore } from './interfaces/vector-store.interface';
 
 // Upsert, delete and search on the questions index. These had no guard at
 // all, so anyone who could reach the server could delete the vectors mapping
-// depends on. Admin tooling: signed-in staff only.
+// depends on. The index holds every org's questions under one name and its
+// entries carry no org, so staff of one org could delete another's: this is
+// tooling for a super admin only. The client calls none of it.
 @ApiTags('Vector')
 @ApiBearerAuth('JWT-auth')
-@UseGuards(JwtAuthGuard, StaffGuard)
+@UseGuards(JwtAuthGuard, SuperAdminGuard)
 @Controller('vector')
 export class VectorController {
   constructor(

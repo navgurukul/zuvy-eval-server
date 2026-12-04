@@ -14,9 +14,6 @@ import { ReportsService } from 'src/adaptive-assessment/reports.service';
 import { AiAssessmentCrudService } from 'src/ai-assessment/ai-assessment.crud.service';
 import { AiAssessmentService } from 'src/ai-assessment/ai-assessment.service';
 import { DB_SCHEMA_NAME } from 'src/db/schemaName';
-import { LLMUsageService } from 'src/llm/llmUsage.service';
-import { QuestionEvaluationService } from 'src/questions-by-llm/question-evaluation.service';
-import { QuestionsByLlmService } from 'src/questions-by-llm/questions-by-llm.service';
 import * as zuvy from 'src/db/schema/zuvy-readonly.schema';
 import { GenerationRequestsService } from 'src/questions/generation-requests.service';
 import { QuestionsCrudService } from 'src/questions/questions.crud.service';
@@ -478,28 +475,8 @@ export function servicesOn(db: NodePgDatabase) {
   } as never);
   const topics = new TopicService(db);
 
-  const earlierStaff = new AiAssessmentCrudService(
-    db,
-    {} as never,
-    {} as never,
-    {} as never,
-  );
-  // The model is a stand-in that answers with whatever a test puts here.
-  const model = { reply: '', calls: 0 };
-  const earlierStudents = new AiAssessmentService(
-    {
-      generateCompletion: async () => {
-        model.calls += 1;
-        if (!model.reply) throw new Error('the model did not answer');
-        return { text: model.reply, provider: 'stand-in', latencyMs: 1 };
-      },
-    } as never,
-    new QuestionEvaluationService(db),
-    {} as never,
-    {} as never,
-    new LLMUsageService(db),
-    db,
-  );
+  const earlierStaff = new AiAssessmentCrudService(db);
+  const earlierStudents = new AiAssessmentService(db);
 
   return {
     access,
@@ -511,10 +488,8 @@ export function servicesOn(db: NodePgDatabase) {
     bank,
     topics,
     queued,
-    model,
     earlierStaff,
     earlierStudents,
-    earlierQuestions: new QuestionsByLlmService(db),
   };
 }
 

@@ -1,4 +1,3 @@
-import { numeric } from 'drizzle-orm/pg-core';
 import {
   integer,
   jsonb,
@@ -8,7 +7,6 @@ import {
   varchar,
 } from 'drizzle-orm/pg-core';
 import { main, zuvyBootcamps, zuvyOrganizations } from 'src/db/schema/parentSchema';
-import { number } from 'zod';
 
 // Local reference only — owned by another service/module.
 export const zuvyCourseModules = main.table('zuvy_course_modules', {

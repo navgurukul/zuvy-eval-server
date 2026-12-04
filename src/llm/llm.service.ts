@@ -154,23 +154,4 @@ export class LlmService {
     return new Promise(resolve => setTimeout(resolve, ms));
   }
 
-  async generateAudioSummary(
-  text: string,
-  language: string,
-  ) {
-    try {
-      const audioBuffer = await this.primary.generateSpeech(text, language);
-
-      return audioBuffer;
-    } catch (error) {
-      this.logger.error(
-        `Audio generation failed`,
-        error.stack,
-      );
-
-      throw new InternalServerErrorException(
-        'Failed to generate audio. Please try again later.',
-      );
-    }
-  }
 }

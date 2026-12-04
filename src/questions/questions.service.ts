@@ -450,70 +450,6 @@ export class QuestionsService {
     );
   }
 
-  async create(orgId: number, dto: CreateQuestionDto) {
-    if (!orgId) {
-      throw new BadRequestException('orgId is required');
-    }
-
-    const [row] = await this.db
-      .insert(zuvyQuestions)
-      .values({
-        orgId,
-        domainName: null,
-        topicName: normalizeTopicName(dto.topicName),
-        topicDescription: dto.topicDescription,
-        subtopics: dto.subtopics ?? null,
-        learningObjectives: dto.learningObjectives ?? null,
-        targetAudience: dto.targetAudience ?? null,
-        focusAreas: dto.focusAreas ?? null,
-        bloomsLevel: dto.bloomsLevel ?? null,
-        questionStyle: dto.questionStyle ?? null,
-        question: dto.question,
-        difficulty: dto.difficulty ?? null,
-        language: dto.language ?? null,
-        options: dto.options,
-        correctOption: dto.correctOption,
-        difficultyDistribution: dto.difficultyDistribution ?? null,
-        questionCounts: dto.questionCounts ?? null,
-        levelId: dto.levelId ?? null,
-      })
-      .returning();
-
-    return row;
-  }
-
-  async createMany(rows: CreateQuestionDto[]) {
-    if (!rows || rows.length === 0) return [];
-    if (rows.some((r) => !r.orgId)) {
-      throw new BadRequestException('orgId is required for each row');
-    }
-    return this.db
-      .insert(zuvyQuestions)
-      .values(
-        rows.map((r) => ({
-          orgId: r.orgId as number,
-          domainName: null,
-          topicName: normalizeTopicName(r.topicName),
-          topicDescription: r.topicDescription,
-          subtopics: r.subtopics ?? null,
-          learningObjectives: r.learningObjectives ?? null,
-          targetAudience: r.targetAudience ?? null,
-          focusAreas: r.focusAreas ?? null,
-          bloomsLevel: r.bloomsLevel ?? null,
-          questionStyle: r.questionStyle ?? null,
-          question: r.question,
-          difficulty: r.difficulty ?? null,
-          language: r.language ?? null,
-          options: r.options,
-          correctOption: r.correctOption,
-          difficultyDistribution: r.difficultyDistribution ?? null,
-          questionCounts: r.questionCounts ?? null,
-          levelId: r.levelId ?? null,
-        })),
-      )
-      .returning();
-  }
-
   /**
    * Create many questions and enqueue outbox events for indexing,
    * all in a single transaction so we never index a question that wasn't saved.
@@ -602,52 +538,6 @@ export class QuestionsService {
     return ids
       .map((id) => byId.get(id))
       .filter((q): q is string => typeof q === 'string' && q.length > 0);
-  }
-
-  async getQuestionTextsByTopic(
-    topicName: string,
-    orgId?: number,
-    limit = 200,
-  ): Promise<string[]> {
-    const normalizedTopic = normalizeTopicName(topicName);
-    if (!normalizedTopic) return [];
-
-    const conditions = [
-      topicNameEquals(zuvyQuestions.topicName, normalizedTopic),
-    ];
-    const scopedOrgId = orgId;
-    if (scopedOrgId) {
-      conditions.push(eq(zuvyQuestions.orgId, scopedOrgId));
-    }
-
-    const rows = await this.db
-      .select({ question: zuvyQuestions.question })
-      .from(zuvyQuestions)
-      .where(and(...conditions))
-      .limit(limit);
-    return rows.map((r) => r.question).filter(Boolean);
-  }
-
-  /**
-   * The topic's most recently created questions, newest first.
-   *
-   * getQuestionTextsByTopic above has no ORDER BY, so Postgres is free to
-   * return rows in physical order and a LIMIT then takes the OLDEST rows. For
-   * duplicate avoidance that is precisely backwards: the rows that matter are
-   * the ones written seconds ago by a sibling batch of the same request, and
-   * on a topic with a few hundred questions they were never in the sample.
-   * That is how six jobs of ten each produced the same stem.
-   *
-   * Ordering by id rather than createdAt on purpose: id is the primary key, so
-   * this is an index scan, and within one generation run the two orders agree.
-   */
-  async getRecentQuestionTextsByTopic(
-    topicName: string,
-    orgId?: number,
-    limit = 60,
-  ): Promise<string[]> {
-    const rows = await this.getRecentQuestionsByTopic(topicName, orgId, limit);
-    return rows.map((r) => r.question).filter(Boolean);
   }
 
   /**

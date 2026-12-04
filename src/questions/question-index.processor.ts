@@ -1,15 +1,13 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Inject, Logger } from '@nestjs/common';
 import { Job } from 'bullmq';
-import { InjectQueue } from '@nestjs/bullmq';
-import { Queue } from 'bullmq';
 import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   zuvyQuestions,
   questionIndexOutbox,
 } from './schema/zuvy-questions.schema';
-import { inArray, eq } from 'drizzle-orm';
+import { inArray } from 'drizzle-orm';
 import { EmbeddingsService } from 'src/llm/embeddings.service';
 import { VectorService } from 'src/vector/vector.service';
 import { NotificationzGateway } from 'src/notificationz/notificationz.gateway';
@@ -31,7 +29,6 @@ export class QuestionIndexProcessor extends WorkerHost {
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
     private readonly embeddingsService: EmbeddingsService,
     private readonly vectorService: VectorService,
-    @InjectQueue('question-index-outbox') private readonly outboxQueue: Queue,
     private readonly notificationzGateway: NotificationzGateway,
   ) {
     super();

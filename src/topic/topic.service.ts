@@ -11,7 +11,7 @@ import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { topic } from './db/topic.schema';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
-import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm';
 import {
   normalizeTopicName,
   topicNameEquals,
@@ -23,6 +23,35 @@ import { aiAssessment } from 'src/db/schema/ai-assessment';
 
 /** First key of the advisory lock taken to add a topic; the org is the second. */
 const TOPIC_LOCK_NAMESPACE = 7303;
+
+/**
+ * One topic of each name: the oldest, or the one asked for by id.
+ *
+ * Until December 2026 nothing stopped a name being added again, and one org
+ * has "html" fourteen times over. Questions belong to a topic by its name, so
+ * every copy listed the same questions with the same counts, and a picker
+ * showed the topic fourteen times. A new copy is refused now; this keeps the
+ * old ones out of the lists. The rows stay, and each still answers to its id.
+ */
+function oneOfEachName<T extends { id: number; name: string }>(
+  rows: T[],
+  askedFor?: number,
+): T[] {
+  const kept = new Map<string, T>();
+  for (const row of rows) {
+    const key = topicNameKey(row.name);
+    const seen = kept.get(key);
+    // Setting a key again keeps its place, so the list keeps its order.
+    if (
+      !seen ||
+      row.id === askedFor ||
+      (seen.id !== askedFor && row.id < seen.id)
+    ) {
+      kept.set(key, row);
+    }
+  }
+  return [...kept.values()];
+}
 
 @Injectable()
 export class TopicService {
@@ -49,6 +78,8 @@ export class TopicService {
         .where(
           and(eq(topic.orgId, scopedOrgId), topicNameEquals(topic.name, name)),
         )
+        // The oldest of that name: the one the lists show, to select instead.
+        .orderBy(asc(topic.id))
         .limit(1);
       if (existing) {
         throw fail(
@@ -86,7 +117,9 @@ export class TopicService {
       })
       .from(topic)
       .where(eq(topic.orgId, scopedOrgId));
-    return topics.map((row) => this.withNormalizedSubtopics(row));
+    return oneOfEachName(topics).map((row) =>
+      this.withNormalizedSubtopics(row),
+    );
   }
 
   async findOne(orgId: number, id: number) {
@@ -436,7 +469,10 @@ export class TopicService {
       topicsById.set(id, topicWithDifficulty);
     }
 
-    let results = [...topicsById.values()];
+    let results = oneOfEachName(
+      [...topicsById.values()],
+      id != null && !Number.isNaN(Number(id)) ? Number(id) : undefined,
+    );
 
     // Apply offset then limit for pagination
     if (typeof offset === 'number' && offset > 0) {

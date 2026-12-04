@@ -272,6 +272,55 @@ describe('topics with their counts', () => {
     ]);
   });
 
+  it('lists a name the org has several times once, as its oldest topic', async () => {
+    // "html" was added fourteen times before a second copy was refused.
+    // Questions belong to a topic by name, so every copy joins to the same
+    // questions and showed the same counts.
+    const copies = [169, 123, 135].flatMap((id) => [
+      row(id, id === 135 ? 'HTML ' : 'html', 11, 'easy'),
+      row(id, id === 135 ? 'HTML ' : 'html', 12, 'hard'),
+    ]);
+    const { service } = build([
+      [row(7, 'Closures', 20, 'easy'), ...copies, row(9, 'CSS', null, null)],
+    ]);
+
+    const list = await service.getAllTopicsWithDifficultyLevels(ORG);
+
+    expect(list.map((t) => [t.id, t.name, t.total])).toEqual([
+      [7, 'Closures', 1],
+      // In the place the name first came, with its own two questions.
+      [123, 'html', 2],
+      [9, 'CSS', 0],
+    ]);
+  });
+
+  it('still returns a copy that is asked for by its id', async () => {
+    const { service } = build([
+      [row(123, 'html', 11, 'easy'), row(169, 'html', 11, 'easy')],
+    ]);
+
+    const list = await service.getAllTopicsWithDifficultyLevels(
+      ORG,
+      'html',
+      169,
+    );
+
+    expect(list.map((t) => t.id)).toEqual([169]);
+  });
+
+  it('keeps the plain list to one topic of each name too', async () => {
+    const topicRow = (id: number, name: string) => ({ ...ASYNC, id, name });
+    const { service } = build([
+      [
+        topicRow(120, 'Functions and Scope'),
+        topicRow(109, 'functions and  scope'),
+        topicRow(5, 'Async Iterators'),
+      ],
+    ]);
+
+    expect((await service.findAll(ORG)).map((t) => t.id)).toEqual([109, 5]);
+  });
+
   it('returns a topic with no questions, with zeros', async () => {
     const { service } = build([[row(5, 'Async Iterators', null, null)]]);
 

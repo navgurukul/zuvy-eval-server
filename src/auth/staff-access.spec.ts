@@ -16,7 +16,7 @@ import {
 import { TopicController } from 'src/topic/topic.controller';
 import { VectorController } from 'src/vector/vector.controller';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
-import { resolveOrgId } from './resolve-org-id';
+import { resolveOrgId, staffOrgOf } from './resolve-org-id';
 import { StaffGuard, isStaff, isSuperAdmin, rolesOf } from './staff.guard';
 
 /**
@@ -188,6 +188,21 @@ describe('which routes are staff-only', () => {
   it('puts /vector behind login and staff, and /storage behind login', () => {
     expect(guardsOn(VectorController)).toEqual([JwtAuthGuard, StaffGuard]);
     expect(guardsOn(StorageController)).toEqual([JwtAuthGuard]);
+  });
+});
+
+describe('the org a staff route holds its caller to', () => {
+  const asking = (user: unknown, query: Record<string, string> = {}) =>
+    ({ user, query }) as never;
+
+  it("is the caller's own, whatever org they name", () => {
+    expect(staffOrgOf(asking(instructor))).toBe(4);
+    expect(staffOrgOf(asking(instructor, { orgId: '9' }))).toBe(4);
+  });
+
+  it('is none for a super admin, who may act in any', () => {
+    expect(staffOrgOf(asking(superAdmin))).toBeNull();
+    expect(staffOrgOf(asking(superAdmin, { orgId: '9' }))).toBeNull();
   });
 });
 

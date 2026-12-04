@@ -36,7 +36,7 @@ import {
   ApiQuery,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
-import { resolveOrgId } from 'src/auth/resolve-org-id';
+import { resolveOrgId, staffOrgOf } from 'src/auth/resolve-org-id';
 import { StaffGuard, isStaff } from 'src/auth/staff.guard';
 import { isOwnStudentId } from 'src/storage/storage.controller';
 import {
@@ -112,7 +112,11 @@ export class AiAssessmentController {
   @ApiResponse({ status: 400, description: 'Invalid input data.' })
   create(@Body() createAiAssessmentDto: CreateAiAssessmentDto, @Req() req) {
     const userId = req.user?.sub;
-    return this.aiAssessmentCrudService.create(userId, createAiAssessmentDto);
+    return this.aiAssessmentCrudService.create(
+      userId,
+      createAiAssessmentDto,
+      staffOrgOf(req),
+    );
   }
 
   // @Post('/generate/all')
@@ -455,6 +459,7 @@ export class AiAssessmentController {
     @Query('topicName') topicName?: string,
     @Query('difficulty') difficulty?: string,
     @Query('questionId') questionId?: string,
+    @Req() req?: Request & { user?: { orgId?: number | string } },
   ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
@@ -462,6 +467,7 @@ export class AiAssessmentController {
     }
     return this.aiAssessmentMappingService.getInstructorQuestionSetsPreview(
       aiAssessmentId,
+      staffOrgOf(req!),
       {
         setId: setId ? Number(setId) : undefined,
         setIndex: setIndex ? Number(setIndex) : undefined,
@@ -482,12 +488,18 @@ export class AiAssessmentController {
   @ApiParam({ name: 'id', type: Number })
   @ApiResponse({ status: 200, description: 'Assessment reverted to draft.' })
   @ApiResponse({ status: 404, description: 'Assessment not found.' })
-  async draftAssessment(@Param('id') id: string) {
+  async draftAssessment(
+    @Param('id') id: string,
+    @Req() req: Request & { user?: { orgId?: number | string } },
+  ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
       throw new HttpException('Invalid assessment id', HttpStatus.BAD_REQUEST);
     }
-    return this.aiAssessmentCrudService.draftAssessment(aiAssessmentId);
+    return this.aiAssessmentCrudService.draftAssessment(
+      aiAssessmentId,
+      staffOrgOf(req),
+    );
   }
 
   @UseGuards(StaffGuard)
@@ -520,6 +532,7 @@ export class AiAssessmentController {
   async scheduleAssessment(
     @Param('id') id: string,
     @Body() dto: ScheduleAssessmentDto,
+    @Req() req: Request & { user?: { orgId?: number | string } },
   ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
@@ -542,6 +555,7 @@ export class AiAssessmentController {
     }
     return this.aiAssessmentCrudService.scheduleAssessment(
       aiAssessmentId,
+      staffOrgOf(req),
       dto.startDatetime,
       dto.endDatetime,
     );
@@ -575,6 +589,7 @@ export class AiAssessmentController {
   async publishAssessment(
     @Param('id') id: string,
     @Body() dto: PublishAssessmentDto,
+    @Req() req: Request & { user?: { orgId?: number | string } },
   ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
@@ -582,6 +597,7 @@ export class AiAssessmentController {
     }
     return this.aiAssessmentCrudService.publishAssessment(
       aiAssessmentId,
+      staffOrgOf(req),
       dto?.endDatetime,
     );
   }

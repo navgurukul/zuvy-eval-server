@@ -22,6 +22,9 @@ function build() {
 }
 
 const START = '2027-01-10T04:30:00.000Z';
+const INSTRUCTOR = {
+  user: { sub: '9', rolesList: ['instructor'], orgId: 4 },
+} as never;
 
 describe('scheduling an earlier-flow assessment', () => {
   it('needs a start it can read', async () => {
@@ -29,7 +32,7 @@ describe('scheduling an earlier-flow assessment', () => {
       const { controller, crud } = build();
 
       const error = await controller
-        .scheduleAssessment('5', body as never)
+        .scheduleAssessment('5', body as never, INSTRUCTOR)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(HttpException);
@@ -42,10 +45,14 @@ describe('scheduling an earlier-flow assessment', () => {
     const { controller, crud } = build();
 
     const error = await controller
-      .scheduleAssessment('5', {
-        startDatetime: START,
-        endDatetime: '2027-01-09T04:30:00.000Z',
-      } as never)
+      .scheduleAssessment(
+        '5',
+        {
+          startDatetime: START,
+          endDatetime: '2027-01-09T04:30:00.000Z',
+        } as never,
+        INSTRUCTOR,
+      )
       .catch((e: unknown) => e);
 
     expect((error as HttpException).getStatus()).toBe(400);
@@ -55,13 +62,27 @@ describe('scheduling an earlier-flow assessment', () => {
   it('goes through with a start, with or without an end', async () => {
     const { controller, crud } = build();
 
-    await controller.scheduleAssessment('5', { startDatetime: START } as never);
-    await controller.scheduleAssessment('5', {
-      startDatetime: START,
-      endDatetime: '2027-01-12T04:30:00.000Z',
-    } as never);
+    await controller.scheduleAssessment(
+      '5',
+      { startDatetime: START } as never,
+      INSTRUCTOR,
+    );
+    await controller.scheduleAssessment(
+      '5',
+      {
+        startDatetime: START,
+        endDatetime: '2027-01-12T04:30:00.000Z',
+      } as never,
+      INSTRUCTOR,
+    );
 
     expect(crud.scheduleAssessment).toHaveBeenCalledTimes(2);
-    expect(crud.scheduleAssessment).toHaveBeenCalledWith(5, START, undefined);
+    // With the org of the instructor who asked.
+    expect(crud.scheduleAssessment).toHaveBeenCalledWith(
+      5,
+      4,
+      START,
+      undefined,
+    );
   });
 });

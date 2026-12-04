@@ -63,9 +63,9 @@ describe('the earlier staff routes', () => {
 
   it('do not find an assessment of the redesign to draft, schedule or publish', async () => {
     for (const act of [
-      (s: AiAssessmentCrudService) => s.draftAssessment(15),
+      (s: AiAssessmentCrudService) => s.draftAssessment(15, 4),
       (s: AiAssessmentCrudService) =>
-        s.publishAssessment(15, '2026-12-31T00:00:00Z'),
+        s.publishAssessment(15, 4, '2026-12-31T00:00:00Z'),
     ]) {
       // The database, asked for one of its own with that id, has none.
       const { service, log } = staff([[]]);
@@ -74,6 +74,38 @@ describe('the earlier staff routes', () => {
       expect(textOf(log.conditions[0])).toContain(ONLY_ITS_OWN);
       expect(log.updates).toHaveLength(0);
     }
+  });
+});
+
+describe('the earlier staff routes and the org of the caller', () => {
+  // They found an assessment by its id alone, so an instructor of one org
+  // could unpublish another org's assessment, or publish it again.
+  const OF_THE_ORG = '"organization_id" =';
+
+  it('find only an assessment of a course of that org', async () => {
+    for (const act of [
+      (s: AiAssessmentCrudService) => s.draftAssessment(15, 4),
+      (s: AiAssessmentCrudService) => s.scheduleAssessment(15, 4, 'soon'),
+      (s: AiAssessmentCrudService) => s.publishAssessment(15, 4),
+    ]) {
+      // Asked for one of that org with the id, the database has none.
+      const { service, log } = staff([[]]);
+
+      await expect(act(service)).rejects.toThrow(NotFoundException);
+      expect(textOf(log.conditions[0])).toContain(OF_THE_ORG);
+      expect(valuesIn(log.conditions[0])).toEqual([15, 4]);
+      expect(log.updates).toHaveLength(0);
+    }
+  });
+
+  it('hold a super admin, who has no org, to none', async () => {
+    const { service, log } = staff([[]]);
+
+    await expect(service.draftAssessment(15, null)).rejects.toThrow(
+      NotFoundException,
+    );
+    expect(textOf(log.conditions[0])).not.toContain(OF_THE_ORG);
+    expect(valuesIn(log.conditions[0])).toEqual([15]);
   });
 });
 

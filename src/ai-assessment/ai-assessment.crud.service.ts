@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -16,8 +17,10 @@ import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { levels } from 'src/db/schema/level';
 import {
   aiAssessment,
+  inOrg,
   madeByEarlierFlow,
 } from 'src/db/schema/ai-assessment';
+import { zuvyBootcampsRO } from 'src/db/schema/zuvy-readonly.schema';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { correctAnswers } from 'src/db/schema/correctAns';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
@@ -360,7 +363,11 @@ export class AiAssessmentCrudService {
   //   }
   // }
 
-  async create(userId: number, dto: CreateAiAssessmentDto) {
+  async create(
+    userId: number,
+    dto: CreateAiAssessmentDto,
+    orgId: number | null,
+  ) {
     const { inserted, enrolledStudentsCount, wasUpdated } =
       await this.db.transaction(async (tx) => {
         // A chapter has one assessment. Reusing POST for an existing chapter
@@ -375,6 +382,23 @@ export class AiAssessmentCrudService {
             and(eq(aiAssessment.chapterId, dto.chapterId), madeByEarlierFlow()),
           )
           .limit(1);
+
+        // Neither the course named in the body nor the one the chapter's
+        // assessment already sits in may be another org's: this would
+        // enrol its students, or write over its assessment.
+        for (const bootcampId of [
+          dto.bootcampId,
+          existingAssessment?.bootcampId,
+        ]) {
+          if (
+            bootcampId != null &&
+            !(await this.bootcampInOrg(tx, bootcampId, orgId))
+          ) {
+            throw new ForbiddenException(
+              'That course belongs to another organization.',
+            );
+          }
+        }
 
         const assessmentValues = {
           bootcampId: dto.bootcampId,
@@ -495,7 +519,26 @@ export class AiAssessmentCrudService {
       .join(',')}}`;
   }
 
-  private async loadAssessmentOrFail(aiAssessmentId: number) {
+  /** Whether the course is one of the org's; any is, for a super admin. */
+  private async bootcampInOrg(
+    db: Pick<NodePgDatabase, 'select'>,
+    bootcampId: number,
+    orgId: number | null,
+  ) {
+    if (orgId === null) return true;
+    const [bootcamp] = await db
+      .select({ orgId: zuvyBootcampsRO.organizationId })
+      .from(zuvyBootcampsRO)
+      .where(eq(zuvyBootcampsRO.id, bootcampId))
+      .limit(1);
+    return bootcamp?.orgId === orgId;
+  }
+
+  /** The assessment, if it is one of the earlier flow's and of this org. */
+  private async loadAssessmentOrFail(
+    aiAssessmentId: number,
+    orgId: number | null,
+  ) {
     const [assessment] = await this.db
       .select({
         id: aiAssessment.id,
@@ -503,7 +546,13 @@ export class AiAssessmentCrudService {
         bootcampId: aiAssessment.bootcampId,
       })
       .from(aiAssessment)
-      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
+      .where(
+        and(
+          eq(aiAssessment.id, aiAssessmentId),
+          madeByEarlierFlow(),
+          inOrg(orgId),
+        ),
+      )
       .limit(1);
 
     if (!assessment) {
@@ -627,8 +676,8 @@ export class AiAssessmentCrudService {
     }
   }
 
-  async draftAssessment(aiAssessmentId: number) {
-    await this.loadAssessmentOrFail(aiAssessmentId);
+  async draftAssessment(aiAssessmentId: number, orgId: number | null) {
+    await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const now = new Date().toISOString();
 
     await this.db
@@ -647,10 +696,11 @@ export class AiAssessmentCrudService {
 
   async scheduleAssessment(
     aiAssessmentId: number,
+    orgId: number | null,
     startDatetime: string,
     endDatetime?: string,
   ) {
-    const assessment = await this.loadAssessmentOrFail(aiAssessmentId);
+    const assessment = await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const sets = await this.requireQuestionSets(aiAssessmentId);
     const now = new Date().toISOString();
 
@@ -683,8 +733,12 @@ export class AiAssessmentCrudService {
     };
   }
 
-  async publishAssessment(aiAssessmentId: number, endDatetime?: string) {
-    const assessment = await this.loadAssessmentOrFail(aiAssessmentId);
+  async publishAssessment(
+    aiAssessmentId: number,
+    orgId: number | null,
+    endDatetime?: string,
+  ) {
+    const assessment = await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const sets = await this.requireQuestionSets(aiAssessmentId);
     const now = new Date().toISOString();
 

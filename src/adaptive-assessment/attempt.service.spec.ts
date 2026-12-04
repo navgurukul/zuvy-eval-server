@@ -590,6 +590,24 @@ describe('submitting', () => {
     expect(result.score).toBe(2);
   });
 
+  it('keeps a saved answer when the submit names its question with no choice', async () => {
+    const saved = [
+      { questionId: 100, selectedOption: 1 },
+      { questionId: 101, selectedOption: 1 },
+    ];
+    const { service } = build([[LIVE], [RUNNING], SET, saved, BANDS]);
+
+    // 100 arrives with no choice at all and stands as saved; 101 is
+    // cleared on purpose, with an explicit null.
+    const result = await service.submit(
+      15,
+      [{ questionId: 100 }, { questionId: 101, selectedOption: null }],
+      STUDENT,
+    );
+
+    expect(result.score).toBe(1);
+  });
+
   it('ignores a question from outside the set', async () => {
     const { service } = build([[LIVE], [RUNNING], SET, [], BANDS]);
 
@@ -702,12 +720,14 @@ describe('closing what students left open', () => {
 });
 
 describe('the result', () => {
+  const ENDED = { ...LIVE, endDatetime: ago(MINUTE) };
+
   it('shows the marks as they were recorded, not as the answer key reads now', async () => {
     // Question 100 was marked wrong when the attempt was scored. Its answer
     // key has since been corrected to the option the student chose; the
     // list must still add up to the score beside it.
     const { service } = build([
-      [LIVE],
+      [ENDED],
       [SUBMITTED],
       QUESTIONS.map((q) => ({ ...q, correctOption: 1 })),
       [{ questionId: 100, selectedOption: 1, isCorrect: 0 }],
@@ -722,6 +742,28 @@ describe('the result', () => {
     });
   });
 
+  it('holds back which answers were right while classmates can still take it', async () => {
+    // The first to submit a Baseline, which has one set for everyone, used
+    // to be handed its whole answer key with days still to run.
+    const { service } = build([
+      [LIVE],
+      [SUBMITTED],
+      QUESTIONS.map((q) => ({ ...q, correctOption: 1 })),
+      [{ questionId: 100, selectedOption: 1, isCorrect: 1 }],
+    ]);
+
+    const result = await service.result(15, STUDENT);
+
+    expect(result).toMatchObject({ score: 13, answersVisible: false });
+    for (const question of result.questions) {
+      expect(question.correctOption).toBeNull();
+      expect(question.isCorrect).toBeNull();
+    }
+    expect(result.questions.find((q) => q.questionId === 100)).toMatchObject({
+      selectedOption: 1,
+    });
+  });
+
   it('is not given before the student submits', async () => {
     const { service } = build([[LIVE], [RUNNING]]);
 
@@ -733,7 +775,7 @@ describe('the result', () => {
   it('lists every question in the order the student saw it, with the right answer', async () => {
     const withAnswers = QUESTIONS.map((q) => ({ ...q, correctOption: 1 }));
     const { service } = build([
-      [LIVE],
+      [ENDED],
       [SUBMITTED],
       withAnswers,
       [

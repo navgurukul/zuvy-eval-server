@@ -12,6 +12,7 @@ import { and, asc, eq, ilike } from 'drizzle-orm';
 import { DRIZZLE_DB } from 'src/db/constant';
 import {
   aiAssessment,
+  inOrg,
   madeByEarlierFlow,
 } from 'src/db/schema/ai-assessment';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
@@ -60,6 +61,7 @@ export class AiAssessmentMappingService {
     const assessment = await this.helpers.loadAssessment(
       this.db as any,
       aiAssessmentId,
+      ctx.orgId,
     );
     const topicNames = await this.helpers.resolveAssessmentTopicNames(
       assessment,
@@ -241,6 +243,7 @@ export class AiAssessmentMappingService {
 
   async getInstructorQuestionSetsPreview(
     aiAssessmentId: number,
+    orgId: number | null,
     filters: {
       setId?: number;
       setIndex?: number;
@@ -262,7 +265,13 @@ export class AiAssessmentMappingService {
         publishedAt: aiAssessment.publishedAt,
       })
       .from(aiAssessment)
-      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
+      .where(
+        and(
+          eq(aiAssessment.id, aiAssessmentId),
+          madeByEarlierFlow(),
+          inOrg(orgId),
+        ),
+      )
       .limit(1);
 
     if (!assessmentRow) {

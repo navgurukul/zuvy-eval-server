@@ -15,6 +15,7 @@ import { and, eq, isNull, ne, sql } from 'drizzle-orm';
 import {
   normalizeTopicName,
   topicNameEquals,
+  topicNameKey,
   topicNamesMatch,
 } from './topic-name.util';
 import { fail } from 'src/adaptive-assessment/errors';
@@ -143,6 +144,17 @@ export class TopicService {
             { topicId: other.id, name: other.name },
           );
         }
+        // Questions and assessment tables find a topic by its name. A change
+        // of case or spacing still finds them; a new name would not, and the
+        // topic would show no questions and could then be deleted.
+        const [current] = await tx
+          .select({ name: topic.name })
+          .from(topic)
+          .where(and(eq(topic.id, id), eq(topic.orgId, scopedOrgId)))
+          .limit(1);
+        if (current && topicNameKey(current.name) !== topicNameKey(name)) {
+          await this.assertUnused(tx, scopedOrgId, id, current.name, 'renamed');
+        }
       }
       const [row] = await tx
         .update(topic)
@@ -196,40 +208,7 @@ export class TopicService {
     const scopedOrgId = this.requireOrgId(orgId);
     const existing = await this.findOne(scopedOrgId, id);
 
-    // A topic is how questions are found and what an assessment's table is
-    // made of. Deleting one that either still leans on would leave questions
-    // no picker can reach, and a table naming a topic that is gone.
-    const [[held], assessments] = await Promise.all([
-      this.db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(zuvyQuestions)
-        .where(
-          and(
-            eq(zuvyQuestions.orgId, scopedOrgId),
-            topicNameEquals(zuvyQuestions.topicName, existing.name),
-          ),
-        ),
-      this.db
-        .select({ id: aiAssessment.id, title: aiAssessment.title })
-        .from(aiAssessment)
-        .where(
-          and(
-            isNull(aiAssessment.deletedAt),
-            sql`${aiAssessment.questionDistribution} @> ${JSON.stringify([{ topicId: id }])}::jsonb`,
-          ),
-        ),
-    ]);
-    const questions = Number(held?.count ?? 0);
-    if (questions > 0 || assessments.length > 0) {
-      throw fail(
-        409,
-        'TOPIC_IN_USE',
-        questions > 0
-          ? `"${existing.name}" has ${questions} question(s) in the Question Bank and cannot be deleted.`
-          : `"${existing.name}" is selected in ${assessments.map((a) => a.title).join(', ')} and cannot be deleted.`,
-        { questions, assessments },
-      );
-    }
+    await this.assertUnused(this.db, scopedOrgId, id, existing.name, 'deleted');
 
     const [deleted] = await this.db
       .delete(topic)
@@ -237,6 +216,52 @@ export class TopicService {
       .returning({ id: topic.id });
     if (!deleted) throw new NotFoundException(`Topic with id=${id} not found`);
     return { id: deleted.id, deleted: true };
+  }
+
+  /**
+   * Refuses while the topic has questions or an assessment has it selected.
+   *
+   * A topic is how questions are found and what an assessment's table is
+   * made of, both by its name. Deleting or renaming one that either still
+   * leans on would leave questions no picker can reach, and a table naming a
+   * topic that is gone.
+   */
+  private async assertUnused(
+    db: Pick<NodePgDatabase, 'select'>,
+    orgId: number,
+    id: number,
+    name: string,
+    action: 'deleted' | 'renamed',
+  ) {
+    const [held] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(zuvyQuestions)
+      .where(
+        and(
+          eq(zuvyQuestions.orgId, orgId),
+          topicNameEquals(zuvyQuestions.topicName, name),
+        ),
+      );
+    const assessments = await db
+      .select({ id: aiAssessment.id, title: aiAssessment.title })
+      .from(aiAssessment)
+      .where(
+        and(
+          isNull(aiAssessment.deletedAt),
+          sql`${aiAssessment.questionDistribution} @> ${JSON.stringify([{ topicId: id }])}::jsonb`,
+        ),
+      );
+    const questions = Number(held?.count ?? 0);
+    if (questions > 0 || assessments.length > 0) {
+      throw fail(
+        409,
+        'TOPIC_IN_USE',
+        questions > 0
+          ? `"${name}" has ${questions} question(s) in the Question Bank and cannot be ${action}.`
+          : `"${name}" is selected in ${assessments.map((a) => a.title).join(', ')} and cannot be ${action}.`,
+        { questions, assessments },
+      );
+    }
   }
 
   private requireOrgId(orgId: number): number {

@@ -8,7 +8,11 @@ import {
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { and, eq, inArray, ne, sql } from 'drizzle-orm';
 import { DRIZZLE_DB } from 'src/db/constant';
-import { aiAssessment, madeByEarlierFlow } from 'src/db/schema/ai-assessment';
+import {
+  aiAssessment,
+  inOrg,
+  madeByEarlierFlow,
+} from 'src/db/schema/ai-assessment';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
@@ -135,13 +139,19 @@ export class AiAssessmentMappingHelpers {
 
   // ─── Load & validate ───────────────────────────────────────────────
 
-  async loadAssessment(tx: Tx, aiAssessmentId: number) {
+  async loadAssessment(tx: Tx, aiAssessmentId: number, orgId: number | null) {
     const [assessment] = await tx
       .select()
       .from(aiAssessment)
       // The redesign builds its own sets; mapping one of its assessments
       // here would replace them, live or not.
-      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
+      .where(
+        and(
+          eq(aiAssessment.id, aiAssessmentId),
+          madeByEarlierFlow(),
+          inOrg(orgId),
+        ),
+      )
       .limit(1);
 
     if (!assessment) {

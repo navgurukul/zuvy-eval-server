@@ -94,6 +94,26 @@ export function requestProblems(payload: GenerateQuestionsDto): string[] {
   const configurations = Array.isArray(payload.topicConfigurations)
     ? payload.topicConfigurations
     : [];
+  // Stored on every question, in columns of these sizes. Too long, it was
+  // refused only at the final save: after the paid rounds, and again on
+  // each of the job's retries.
+  const sized: Array<[string, unknown, number]> = [
+    ['questionStyle', payload.questionStyle, 50],
+    ['targetAudience', payload.targetAudience, 255],
+    ...configurations.map((cfg, i): [string, unknown, number] => [
+      `topicConfigurations[${i}].topicName`,
+      cfg?.topicName,
+      255,
+    ]),
+  ];
+  for (const [field, value, max] of sized) {
+    if (typeof value === 'string' && value.length > max) {
+      problems.push(
+        `${field} must be at most ${max} characters. It has ${value.length}.`,
+      );
+    }
+  }
+
   const total = configurations.reduce(
     (sum, cfg) =>
       sum + (isPositiveInt(cfg?.totalQuestions) ? cfg.totalQuestions : 0),

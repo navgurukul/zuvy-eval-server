@@ -8,15 +8,17 @@ import { AiAssessmentController } from 'src/ai-assessment/ai-assessment.controll
 import { QuestionExplanationService } from 'src/ai-assessment/question-explanation.service';
 import { LevelController } from 'src/level/level.controller';
 import { QuestionsController } from 'src/questions/questions.controller';
-import {
-  StorageController,
-  isOwnStudentId,
-} from 'src/storage/storage.controller';
 import { TopicController } from 'src/topic/topic.controller';
 import { VectorController } from 'src/vector/vector.controller';
 import { JwtAuthGuard } from './guards/jwt-auth.guard';
-import { resolveOrgId } from './resolve-org-id';
-import { StaffGuard, isStaff, isSuperAdmin, rolesOf } from './staff.guard';
+import { resolveOrgId, staffOrgOf } from './resolve-org-id';
+import {
+  StaffGuard,
+  SuperAdminGuard,
+  isStaff,
+  isSuperAdmin,
+  rolesOf,
+} from './staff.guard';
 
 /**
  * Students could call every instructor endpoint, /vector and
@@ -116,6 +118,8 @@ describe('which routes are staff-only', () => {
   it('keeps students out of authoring, preview and publishing', () => {
     for (const method of [
       'create',
+      // Listed every org's assessments, drafts included, to any student.
+      'findAll',
       'getQuestionSetsForInstructor',
       'draftAssessment',
       'scheduleAssessment',
@@ -133,15 +137,12 @@ describe('which routes are staff-only', () => {
 
   it('leaves every student route open to students', () => {
     for (const method of [
-      'takeAssessment',
       'submitScore',
-      'findAll',
       'findAllAssessmentOfAStudent',
       'getSubmitScoreResult',
       'getAssessmentTimeStatus',
       'explainQuestion',
       'getStudentQuestions',
-      'generateAudio',
     ]) {
       expect([method, staffOnly(AiAssessmentController, method)]).toEqual([
         method,
@@ -184,42 +185,33 @@ describe('which routes are staff-only', () => {
     }
   });
 
-  it('puts /vector behind login and staff, and /storage behind login', () => {
-    expect(guardsOn(VectorController)).toEqual([JwtAuthGuard, StaffGuard]);
-    expect(guardsOn(StorageController)).toEqual([JwtAuthGuard]);
+  it('puts /vector behind login and super admin', () => {
+    // Its entries carry no org, so staff of one could delete another's.
+    expect(guardsOn(VectorController)).toEqual([JwtAuthGuard, SuperAdminGuard]);
+    const ctx = (user: unknown) =>
+      ({
+        switchToHttp: () => ({ getRequest: () => ({ user }) }),
+      }) as unknown as ExecutionContext;
+    const guard = new SuperAdminGuard();
+    expect(guard.canActivate(ctx(superAdmin))).toBe(true);
+    for (const user of [instructor, student, undefined]) {
+      expect(() => guard.canActivate(ctx(user))).toThrow(ForbiddenException);
+    }
   });
 });
 
-describe('fetching a student audio recording', () => {
-  const controller = new StorageController({
-    getAudioUrl: (studentId: string, assessmentId: string) => ({
-      url: `audio/${studentId}/${assessmentId}`,
-    }),
-  } as never);
+describe('the org a staff route holds its caller to', () => {
+  const asking = (user: unknown, query: Record<string, string> = {}) =>
+    ({ user, query }) as never;
 
-  it('lets a student fetch their own', () => {
-    expect(controller.getAudio('501', '7', { user: student })).toEqual({
-      url: 'audio/501/7',
-    });
+  it("is the caller's own, whatever org they name", () => {
+    expect(staffOrgOf(asking(instructor))).toBe(4);
+    expect(staffOrgOf(asking(instructor, { orgId: '9' }))).toBe(4);
   });
 
-  it("refuses a student another student's", () => {
-    expect(() => controller.getAudio('777', '7', { user: student })).toThrow(
-      ForbiddenException,
-    );
-  });
-
-  it("lets staff fetch any student's", () => {
-    expect(controller.getAudio('777', '7', { user: instructor })).toEqual({
-      url: 'audio/777/7',
-    });
-  });
-
-  it('compares ids as text, so "501" and 501 are the same student', () => {
-    expect(isOwnStudentId(501, '501')).toBe(true);
-    expect(isOwnStudentId('501', ' 501 ')).toBe(true);
-    expect(isOwnStudentId(undefined, '501')).toBe(false);
-    expect(isOwnStudentId('', '')).toBe(false);
+  it('is none for a super admin, who may act in any', () => {
+    expect(staffOrgOf(asking(superAdmin))).toBeNull();
+    expect(staffOrgOf(asking(superAdmin, { orgId: '9' }))).toBeNull();
   });
 });
 

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -16,8 +17,10 @@ import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { levels } from 'src/db/schema/level';
 import {
   aiAssessment,
+  inOrg,
   madeByEarlierFlow,
 } from 'src/db/schema/ai-assessment';
+import { zuvyBootcampsRO } from 'src/db/schema/zuvy-readonly.schema';
 import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
 import { correctAnswers } from 'src/db/schema/correctAns';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
@@ -29,7 +32,7 @@ import {
 } from './system_prompts/system_prompts';
 import { parseLlmEvaluation } from 'src/llm/llm_response_parsers/evaluationParser';
 import { QuestionEvaluationService } from 'src/questions-by-llm/question-evaluation.service';
-import { eq, and, desc, inArray, sum } from 'drizzle-orm';
+import { eq, and, desc, inArray, ne, sum } from 'drizzle-orm';
 import { parseLlmMcq } from 'src/llm/llm_response_parsers/mcqParser';
 import { QuestionsByLlmService } from 'src/questions-by-llm/questions-by-llm.service';
 import { DRIZZLE_DB } from 'src/db/constant';
@@ -74,6 +77,7 @@ export class AiAssessmentCrudService {
 
   async findAll(
     userId: number,
+    orgId: number | null,
     bootcampId?: number | string,
     chapterId?: number | string,
     moduleId?: number | string,
@@ -109,6 +113,9 @@ export class AiAssessmentCrudService {
 
     const conditions = [
       madeByEarlierFlow(),
+      // Every org's assessments, drafts included, used to be listed to
+      // whoever asked.
+      inOrg(orgId),
       hasBootcampFilter
         ? eq(aiAssessment.bootcampId, parsedBootcampId)
         : undefined,
@@ -360,7 +367,11 @@ export class AiAssessmentCrudService {
   //   }
   // }
 
-  async create(userId: number, dto: CreateAiAssessmentDto) {
+  async create(
+    userId: number,
+    dto: CreateAiAssessmentDto,
+    orgId: number | null,
+  ) {
     const { inserted, enrolledStudentsCount, wasUpdated } =
       await this.db.transaction(async (tx) => {
         // A chapter has one assessment. Reusing POST for an existing chapter
@@ -375,6 +386,23 @@ export class AiAssessmentCrudService {
             and(eq(aiAssessment.chapterId, dto.chapterId), madeByEarlierFlow()),
           )
           .limit(1);
+
+        // Neither the course named in the body nor the one the chapter's
+        // assessment already sits in may be another org's: this would
+        // enrol its students, or write over its assessment.
+        for (const bootcampId of [
+          dto.bootcampId,
+          existingAssessment?.bootcampId,
+        ]) {
+          if (
+            bootcampId != null &&
+            !(await this.bootcampInOrg(tx, bootcampId, orgId))
+          ) {
+            throw new ForbiddenException(
+              'That course belongs to another organization.',
+            );
+          }
+        }
 
         const assessmentValues = {
           bootcampId: dto.bootcampId,
@@ -495,7 +523,26 @@ export class AiAssessmentCrudService {
       .join(',')}}`;
   }
 
-  private async loadAssessmentOrFail(aiAssessmentId: number) {
+  /** Whether the course is one of the org's; any is, for a super admin. */
+  private async bootcampInOrg(
+    db: Pick<NodePgDatabase, 'select'>,
+    bootcampId: number,
+    orgId: number | null,
+  ) {
+    if (orgId === null) return true;
+    const [bootcamp] = await db
+      .select({ orgId: zuvyBootcampsRO.organizationId })
+      .from(zuvyBootcampsRO)
+      .where(eq(zuvyBootcampsRO.id, bootcampId))
+      .limit(1);
+    return bootcamp?.orgId === orgId;
+  }
+
+  /** The assessment, if it is one of the earlier flow's and of this org. */
+  private async loadAssessmentOrFail(
+    aiAssessmentId: number,
+    orgId: number | null,
+  ) {
     const [assessment] = await this.db
       .select({
         id: aiAssessment.id,
@@ -503,7 +550,13 @@ export class AiAssessmentCrudService {
         bootcampId: aiAssessment.bootcampId,
       })
       .from(aiAssessment)
-      .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
+      .where(
+        and(
+          eq(aiAssessment.id, aiAssessmentId),
+          madeByEarlierFlow(),
+          inOrg(orgId),
+        ),
+      )
       .limit(1);
 
     if (!assessment) {
@@ -535,8 +588,9 @@ export class AiAssessmentCrudService {
   private async resolveStudentLevel(
     studentId: number,
     bootcampId: number,
+    db: Pick<NodePgDatabase, 'select'> = this.db,
   ): Promise<string | null> {
-    const [row] = await this.db
+    const [row] = await db
       .select({ grade: levels.grade })
       .from(studentLevelRelation)
       .innerJoin(levels, eq(levels.id, studentLevelRelation.levelId))
@@ -554,8 +608,17 @@ export class AiAssessmentCrudService {
   private async assignQuestionSetsToStudents(
     aiAssessmentId: number,
     bootcampId: number,
+    db: Pick<NodePgDatabase, 'select' | 'update'> = this.db,
   ) {
-    const sets = await this.db
+    // A student who has submitted stays on the set they answered. Moved to
+    // another by a second publish, most of what they answered was no longer
+    // "their" questions, and its explanations were refused.
+    const waiting = and(
+      eq(studentAssessment.aiAssessmentId, aiAssessmentId),
+      ne(studentAssessment.status, 1),
+    );
+
+    const sets = await db
       .select({
         id: aiAssessmentQuestionSets.id,
         label: aiAssessmentQuestionSets.label,
@@ -568,25 +631,25 @@ export class AiAssessmentCrudService {
 
     const isBaseline = sets.length === 1 && sets[0].label === 'BASELINE';
 
-    const students = await this.db
+    const students = await db
       .select({
         id: studentAssessment.id,
         studentId: studentAssessment.studentId,
       })
       .from(studentAssessment)
-      .where(eq(studentAssessment.aiAssessmentId, aiAssessmentId));
+      .where(waiting);
 
     if (students.length === 0) return;
 
     if (isBaseline) {
       const setId = sets[0].id;
-      await this.db
+      await db
         .update(studentAssessment)
         .set({
           questionSetId: setId,
           updatedAt: new Date().toISOString(),
         } as any)
-        .where(eq(studentAssessment.aiAssessmentId, aiAssessmentId));
+        .where(waiting);
       return;
     }
 
@@ -601,12 +664,13 @@ export class AiAssessmentCrudService {
       const grade = await this.resolveStudentLevel(
         student.studentId,
         bootcampId,
+        db,
       );
       const normalizedGrade = grade?.toUpperCase() ?? null;
       const assignedSetId =
         (normalizedGrade && setByLevel.get(normalizedGrade)) || fallbackSetId;
 
-      await this.db
+      await db
         .update(studentAssessment)
         .set({
           questionSetId: assignedSetId,
@@ -616,8 +680,8 @@ export class AiAssessmentCrudService {
     }
   }
 
-  async draftAssessment(aiAssessmentId: number) {
-    await this.loadAssessmentOrFail(aiAssessmentId);
+  async draftAssessment(aiAssessmentId: number, orgId: number | null) {
+    await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const now = new Date().toISOString();
 
     await this.db
@@ -636,27 +700,33 @@ export class AiAssessmentCrudService {
 
   async scheduleAssessment(
     aiAssessmentId: number,
+    orgId: number | null,
     startDatetime: string,
     endDatetime?: string,
   ) {
-    const assessment = await this.loadAssessmentOrFail(aiAssessmentId);
+    const assessment = await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const sets = await this.requireQuestionSets(aiAssessmentId);
     const now = new Date().toISOString();
 
-    await this.db
-      .update(aiAssessment)
-      .set({
-        status: 'scheduled',
-        startDatetime,
-        endDatetime: endDatetime ?? null,
-        updatedAt: now,
-      } as any)
-      .where(eq(aiAssessment.id, aiAssessmentId));
+    // Together or not at all: assigned afterwards, a failure part-way left
+    // the assessment open with half the class on no set.
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(aiAssessment)
+        .set({
+          status: 'scheduled',
+          startDatetime,
+          endDatetime: endDatetime ?? null,
+          updatedAt: now,
+        } as any)
+        .where(eq(aiAssessment.id, aiAssessmentId));
 
-    await this.assignQuestionSetsToStudents(
-      aiAssessmentId,
-      assessment.bootcampId,
-    );
+      await this.assignQuestionSetsToStudents(
+        aiAssessmentId,
+        assessment.bootcampId,
+        tx,
+      );
+    });
 
     return {
       aiAssessmentId,
@@ -667,8 +737,12 @@ export class AiAssessmentCrudService {
     };
   }
 
-  async publishAssessment(aiAssessmentId: number, endDatetime?: string) {
-    const assessment = await this.loadAssessmentOrFail(aiAssessmentId);
+  async publishAssessment(
+    aiAssessmentId: number,
+    orgId: number | null,
+    endDatetime?: string,
+  ) {
+    const assessment = await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const sets = await this.requireQuestionSets(aiAssessmentId);
     const now = new Date().toISOString();
 
@@ -688,12 +762,13 @@ export class AiAssessmentCrudService {
         .update(aiAssessmentQuestionSets)
         .set({ status: 'approved', updatedAt: now } as any)
         .where(eq(aiAssessmentQuestionSets.aiAssessmentId, aiAssessmentId));
-    });
 
-    await this.assignQuestionSetsToStudents(
-      aiAssessmentId,
-      assessment.bootcampId,
-    );
+      await this.assignQuestionSetsToStudents(
+        aiAssessmentId,
+        assessment.bootcampId,
+        tx,
+      );
+    });
 
     return {
       aiAssessmentId,

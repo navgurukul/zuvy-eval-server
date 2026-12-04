@@ -1,9 +1,12 @@
 import { and, eq } from 'drizzle-orm';
+import { AiAssessmentMappingHelpers } from 'src/ai-assessment/ai-assessment.mapping.helpers';
+import { AiAssessmentMappingService } from 'src/ai-assessment/ai-assessment.mapping.service';
 import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
 import { withIsoTimes } from 'src/adaptive-assessment/iso-times.interceptor';
 import { aiAssessment } from 'src/db/schema/ai-assessment';
 import { correctAnswers } from 'src/db/schema/correctAns';
+import { levels } from 'src/db/schema/level';
 import { mcqQuestionOptions } from 'src/db/schema/mcqQuestionOpt';
 import { questionsByLLM } from 'src/db/schema/questionByLLm';
 import { questionEvaluation } from 'src/db/schema/questionEval';
@@ -11,6 +14,7 @@ import { questionStudentAnswerRelation } from 'src/db/schema/questionStdAns';
 import { llmUsage } from 'src/db/schema/token_usage';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
 import { studentAnswers } from 'src/db/schema/studentAnswer';
+import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import {
   ARJUN,
   BOOTCAMP,
@@ -314,9 +318,15 @@ describe('students take it', () => {
   });
 
   it('shows the result, and a module grade made of everything graded', async () => {
+    // Still open to the rest of the class, so the score and no answer key.
     const result = await s.attempts.result(baselineId, PRIYA);
+    expect(result).toMatchObject({ percentage: 80, answersVisible: false });
     expect(result.questions).toHaveLength(5);
-    expect(result.questions.filter((q) => q.isCorrect)).toHaveLength(4);
+    expect(
+      result.questions.filter(
+        (q) => q.correctOption !== null || q.isCorrect !== null,
+      ),
+    ).toHaveLength(0);
 
     // Quiz 100, coding 100, module assessment 70, this assessment 80.
     const grade = await s.reports.studentGrade(MODULE, PRIYA);
@@ -825,6 +835,14 @@ describe('the Question Bank and the topic list', () => {
     const refusal = await s.topics.remove(ORG, ids.Wug).catch((e) => e);
     expect(refusal.code).toBe('TOPIC_IN_USE');
     expect(refusal.getResponse().details.questions).toBeGreaterThan(0);
+    // Nor renamed: its questions find it by name. Case alone may change.
+    expect(await codeOf(s.topics.update(ORG, ids.Wug, { name: 'Wugs' }))).toBe(
+      'TOPIC_IN_USE',
+    );
+    expect((await s.topics.update(ORG, ids.Wug, { name: 'WUG' })).name).toBe(
+      'WUG',
+    );
+    await s.topics.update(ORG, ids.Wug, { name: 'Wug' });
     expect(await s.topics.remove(ORG, created.id)).toEqual({
       id: created.id,
       deleted: true,
@@ -965,12 +983,14 @@ describe('the earlier flow, beside the wizard', () => {
     expect(
       await codeOf(s.earlierStudents.getAssessmentTimeStatus(baselineId)),
     ).toBe('NotFoundException');
-    expect(await codeOf(s.earlierStaff.draftAssessment(baselineId))).toBe(
+    expect(await codeOf(s.earlierStaff.draftAssessment(baselineId, ORG))).toBe(
       'NotFoundException',
     );
     expect(
       (
-        (await s.earlierStaff.findAll(STAFF.userId)) as Array<{ id: number }>
+        (await s.earlierStaff.findAll(STAFF.userId, ORG)) as Array<{
+          id: number;
+        }>
       ).map((a) => a.id),
     ).toEqual([earlier.id]);
 
@@ -1010,6 +1030,208 @@ describe('the earlier flow, beside the wizard', () => {
         ),
       ),
     ).toBe('REPLACE_NOT_SUPPORTED');
+  });
+
+  it('publishes again without moving a student who has submitted to another set', async () => {
+    const [twice] = await engine.db
+      .insert(aiAssessment)
+      .values({
+        bootcampId: BOOTCAMP,
+        chapterId: CHAPTER.QUIZ,
+        moduleId: MODULE,
+        title: 'Published twice',
+        objective: 'wug',
+        totalNumberOfQuestions: 2,
+        totalQuestionsWithBuffer: 4,
+        status: 'published',
+        startDatetime: inDays(-1),
+      } as never)
+      .returning();
+    const [setA, setC] = await engine.db
+      .insert(aiAssessmentQuestionSets)
+      .values(
+        ['A', 'C'].map((level, i) => ({
+          aiAssessmentId: twice.id,
+          setIndex: i + 1,
+          label: `SET_${level}`,
+          levelCode: level,
+          status: 'generated',
+        })) as never,
+      )
+      .returning();
+    // Both were given Set C. One has submitted, the other has not started,
+    // and both have since earned an A.
+    const [finished, waiting] = await enrol(engine.db, 520, 2);
+    await engine.db.insert(studentAssessment).values([
+      {
+        studentId: finished,
+        aiAssessmentId: twice.id,
+        questionSetId: setC.id,
+        status: 1,
+      },
+      {
+        studentId: waiting,
+        aiAssessmentId: twice.id,
+        questionSetId: setC.id,
+        status: 0,
+      },
+    ] as never);
+    const [gradeA] = await engine.db
+      .select({ id: levels.id })
+      .from(levels)
+      .where(eq(levels.grade, 'A'));
+    await engine.db.insert(studentLevelRelation).values(
+      [finished, waiting].map((studentId) => ({
+        studentId,
+        levelId: gradeA.id,
+        aiAssessmentId: twice.id,
+        bootcampId: BOOTCAMP,
+      })),
+    );
+    const setOf = async (studentId: number) => {
+      const [row] = await engine.db
+        .select({ questionSetId: studentAssessment.questionSetId })
+        .from(studentAssessment)
+        .where(
+          and(
+            eq(studentAssessment.aiAssessmentId, twice.id),
+            eq(studentAssessment.studentId, studentId),
+          ),
+        );
+      return row.questionSetId;
+    };
+
+    // Published again, as an instructor does to move the end date.
+    await s.earlierStaff.publishAssessment(twice.id, ORG, inDays(3));
+
+    // Moved to Set A, most of what they answered would no longer be theirs.
+    expect(await setOf(finished)).toBe(setC.id);
+    expect(await setOf(waiting)).toBe(setA.id);
+
+    // The same when it is scheduled instead.
+    await engine.db
+      .update(studentAssessment)
+      .set({ questionSetId: setC.id })
+      .where(eq(studentAssessment.aiAssessmentId, twice.id));
+    await s.earlierStaff.scheduleAssessment(
+      twice.id,
+      ORG,
+      inDays(1),
+      inDays(3),
+    );
+    expect(await setOf(finished)).toBe(setC.id);
+    expect(await setOf(waiting)).toBe(setA.id);
+
+    // Nothing of it is left for the tests that follow.
+    await engine.db
+      .delete(studentLevelRelation)
+      .where(eq(studentLevelRelation.aiAssessmentId, twice.id));
+    await engine.db
+      .delete(studentAssessment)
+      .where(eq(studentAssessment.aiAssessmentId, twice.id));
+    await engine.db
+      .delete(aiAssessmentQuestionSets)
+      .where(eq(aiAssessmentQuestionSets.aiAssessmentId, twice.id));
+    await engine.db.delete(aiAssessment).where(eq(aiAssessment.id, twice.id));
+  });
+
+  it('keeps the staff of one org away from the assessments of another', async () => {
+    const [theirs] = await engine.db
+      .insert(aiAssessment)
+      .values({
+        bootcampId: BOOTCAMP,
+        chapterId: CHAPTER.QUIZ,
+        moduleId: MODULE,
+        title: 'Of this org',
+        objective: 'wug',
+        totalNumberOfQuestions: 2,
+        totalQuestionsWithBuffer: 4,
+        status: 'published',
+        startDatetime: inDays(-1),
+      } as never)
+      .returning();
+    await engine.db.insert(aiAssessmentQuestionSets).values({
+      aiAssessmentId: theirs.id,
+      setIndex: 1,
+      label: 'BASELINE',
+      levelCode: null,
+      status: 'generated',
+    } as never);
+    const helpers = new AiAssessmentMappingHelpers(
+      engine.db,
+      {} as never,
+      {} as never,
+      s.topics,
+    );
+    const mapping = new AiAssessmentMappingService(engine.db, helpers);
+    const statusNow = async () =>
+      (
+        await engine.db
+          .select({ status: aiAssessment.status })
+          .from(aiAssessment)
+          .where(eq(aiAssessment.id, theirs.id))
+      )[0].status;
+
+    // To staff of the other org it is not there: not to unpublish, publish
+    // or schedule, not to read its sets with their answers, not to map.
+    for (const act of [
+      () => s.earlierStaff.draftAssessment(theirs.id, OTHER_ORG),
+      () => s.earlierStaff.publishAssessment(theirs.id, OTHER_ORG),
+      () => s.earlierStaff.scheduleAssessment(theirs.id, OTHER_ORG, inDays(1)),
+      () => mapping.getInstructorQuestionSetsPreview(theirs.id, OTHER_ORG),
+      () => helpers.loadAssessment(engine.db as never, theirs.id, OTHER_ORG),
+    ]) {
+      expect(await codeOf(act())).toBe('NotFoundException');
+    }
+    expect(await statusNow()).toBe('published');
+    // Nor is it in their list, though it is in its own org's.
+    const listFor = async (orgId: number) =>
+      (
+        (await s.earlierStaff.findAll(STAFF.userId, orgId)) as Array<{
+          id: number;
+        }>
+      ).map((a) => a.id);
+    expect(await listFor(OTHER_ORG)).toEqual([]);
+    expect(await listFor(ORG)).toContain(theirs.id);
+    // Nor may they make an assessment in one of its courses.
+    expect(
+      await codeOf(
+        s.earlierStaff.create(
+          STAFF.userId,
+          {
+            bootcampId: BOOTCAMP,
+            chapterId: CHAPTER.QUIZ,
+            title: 'Not theirs to make',
+            objective: 'wug',
+            totalNumberOfQuestions: 2,
+          } as never,
+          OTHER_ORG,
+        ),
+      ),
+    ).toBe('ForbiddenException');
+
+    // Its own staff, and a super admin, are served as before.
+    expect(
+      await mapping.getInstructorQuestionSetsPreview(theirs.id, ORG),
+    ).toMatchObject({ aiAssessmentId: theirs.id, title: 'Of this org' });
+    expect(
+      (await helpers.loadAssessment(engine.db as never, theirs.id, null)).id,
+    ).toBe(theirs.id);
+    expect(await s.earlierStaff.draftAssessment(theirs.id, ORG)).toMatchObject({
+      status: 'draft',
+    });
+    expect(
+      await s.earlierStaff.publishAssessment(theirs.id, null),
+    ).toMatchObject({ status: 'published' });
+
+    // Nothing of it is left for the tests that follow.
+    await engine.db
+      .delete(studentAssessment)
+      .where(eq(studentAssessment.aiAssessmentId, theirs.id));
+    await engine.db
+      .delete(aiAssessmentQuestionSets)
+      .where(eq(aiAssessmentQuestionSets.aiAssessmentId, theirs.id));
+    await engine.db.delete(aiAssessment).where(eq(aiAssessment.id, theirs.id));
   });
 
   it('finds a super admin org from the query, and says when there is none', async () => {
@@ -1286,5 +1508,42 @@ describe('time running out', () => {
     expect(grades.students.find((x) => x.studentId === meera)!.noResults).toBe(
       false,
     );
+  });
+});
+
+describe('ending a live assessment now', () => {
+  it('ends one published with no end time, scores the open attempt, and lets it be deleted', async () => {
+    // As "Publish now" leaves it when no end is given.
+    await engine.db
+      .update(aiAssessment)
+      .set({ endDatetime: null })
+      .where(eq(aiAssessment.id, baselineId));
+    const [kabir] = await enrol(engine.db, 504, 1);
+    const attempt = await s.attempts.start(baselineId, kabir);
+    await s.attempts.saveAnswer(
+      baselineId,
+      attempt.questions[0].questionId,
+      1,
+      kabir,
+    );
+    expect(
+      await codeOf(s.assessments.remove(baselineId, { confirm: true }, STAFF)),
+    ).toBe('ASSESSMENT_LIVE_LOCKED');
+
+    const ended = await s.assessments.endNow(baselineId, STAFF);
+
+    expect(ended.displayStatus).toBe('ended');
+    const list = await s.reports.submissions(baselineId, STAFF);
+    expect(list.submissions.find((x) => x.studentId === kabir)).toMatchObject({
+      status: 'submitted',
+      submissionType: 'timer',
+    });
+    expect(await codeOf(s.assessments.endNow(baselineId, STAFF))).toBe(
+      'NOT_LIVE',
+    );
+    expect(
+      (await s.assessments.remove(baselineId, { confirm: true }, STAFF))
+        .deleted,
+    ).toBe(true);
   });
 });

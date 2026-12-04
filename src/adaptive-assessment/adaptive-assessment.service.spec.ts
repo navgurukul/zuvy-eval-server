@@ -805,6 +805,52 @@ describe('the list of a module', () => {
   });
 });
 
+describe('ending an assessment now', () => {
+  it('ends a live one, even with no end time, and scores the open attempts', async () => {
+    // Published with no end, it used to stay live for ever: no edit, no
+    // delete, and no route that could end it.
+    const { service, attempts, stored } = build({
+      assessment: {
+        ...READY,
+        status: 'published',
+        startDatetime: inDays(-1),
+        endDatetime: null,
+      },
+    });
+    attempts.closeStarted.mockImplementation(() => {
+      // Only once the end is stored, so no attempt starts after the sweep.
+      expect(stored()).toHaveLength(1);
+      return Promise.resolve();
+    });
+    const before = Date.now();
+
+    await service.endNow(15, CALLER);
+
+    const end = new Date(stored()[0].endDatetime as string).getTime();
+    expect(end).toBeGreaterThanOrEqual(before);
+    expect(end).toBeLessThanOrEqual(Date.now());
+    expect(attempts.closeStarted).toHaveBeenCalledTimes(1);
+  });
+
+  it('is refused for one that is not live', async () => {
+    for (const assessment of [
+      {},
+      { status: 'scheduled', startDatetime: inDays(2), endDatetime: inDays(3) },
+      {
+        status: 'published',
+        startDatetime: inDays(-9),
+        endDatetime: inDays(-1),
+      },
+    ] as Partial<AssessmentRow>[]) {
+      const { service, log, attempts } = build({ assessment });
+
+      expect(await codeOf(service.endNow(15, CALLER))).toBe('NOT_LIVE');
+      expect(log.updates).toHaveLength(0);
+      expect(attempts.closeStarted).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('deleting an assessment', () => {
   it('needs the confirmation', async () => {
     const { service, log } = build();

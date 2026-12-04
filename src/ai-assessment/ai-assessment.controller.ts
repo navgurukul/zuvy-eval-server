@@ -1,7 +1,6 @@
 import {
   BadRequestException,
   Controller,
-  ForbiddenException,
   Get,
   Post,
   Body,
@@ -22,7 +21,6 @@ import {
   GenerateAssessmentDto,
   ScheduleAssessmentDto,
   PublishAssessmentDto,
-  SubmitAssessmentDto,
   ScoreSubmitDto,
 } from './dto/create-ai-assessment.dto';
 import { UpdateAiAssessmentDto } from './dto/update-ai-assessment.dto';
@@ -37,12 +35,10 @@ import {
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { resolveOrgId, staffOrgOf } from 'src/auth/resolve-org-id';
-import { StaffGuard, isStaff } from 'src/auth/staff.guard';
-import { isOwnStudentId } from 'src/storage/storage.controller';
+import { StaffGuard } from 'src/auth/staff.guard';
 import {
   createAiAssessmentBootcamp,
   mapQuestionsExample,
-  submitAssessmentExample,
   scoreSubmitExample,
   scheduleAssessmentExample,
   scheduleAssessmentNoEndExample,
@@ -139,34 +135,6 @@ export class AiAssessmentController {
   //   const userId = req.user?.sub;
   //   return this.aiAssessmentCrudService.generate(userId, generateAssessmentDto);
   // }
-
-  @Post('/submit')
-  @ApiOperation({ summary: 'Submit an AI assessment for evaluation' })
-  @ApiBody({
-    type: SubmitAssessmentDto,
-    examples: {
-      basicExample: {
-        summary: 'Example submission with basic coding questions',
-        value: submitAssessmentExample,
-      },
-    },
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Assessment successfully submitted and evaluated.',
-  })
-  @ApiResponse({ status: 400, description: 'Invalid assessment data.' })
-  takeAssessment(@Body() submitAssessmentDto: SubmitAssessmentDto, @Req() req) {
-    try {
-      const userId = req.user?.sub;
-      return this.aiAssessmentService.submitLlmAssessment(
-        userId,
-        submitAssessmentDto,
-      );
-    } catch (error) {
-      console.error('error in evaluation controller', error);
-    }
-  }
 
   @Post('/submit-score')
   @ApiOperation({
@@ -343,62 +311,6 @@ export class AiAssessmentController {
   getStudentQuestions(@Param('id') id: number, @Req() req) {
     const userId = req.user?.sub;
     return this.aiAssessmentService.getStudentQuestions(userId, +id);
-  }
-
-  @Post('audio')
-  @ApiOperation({
-    summary: 'Generate audio summary using TTS and upload to S3',
-  })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        text: { type: 'string', example: 'This is the assessment summary...' },
-        language: {
-          type: 'string',
-          example: 'hi for hindi, kn for kannada and mr for marathi',
-        },
-        studentId: { type: 'string', example: 'S12345' },
-        assessmentId: { type: 'string', example: 'A98765' },
-      },
-      required: ['text', 'studentId', 'assessmentId'],
-    },
-  })
-  async generateAudio(
-    @Body('text') text: string,
-    @Body('language') language: string,
-    @Body('studentId') studentId: string,
-    @Body('assessmentId') assessmentId: string,
-    @Req() req: { user?: { sub?: unknown } },
-  ) {
-    if (!text?.trim()) {
-      throw new HttpException('Text is required', HttpStatus.BAD_REQUEST);
-    }
-    if (!studentId || !assessmentId) {
-      throw new HttpException(
-        'studentId and assessmentId are required',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-    // The recording is stored under the student id in the body. Unchecked,
-    // any student could replace a classmate's feedback with any words.
-    if (!isStaff(req.user) && !isOwnStudentId(req.user?.sub, studentId)) {
-      throw new ForbiddenException('You can only create audio for yourself.');
-    }
-
-    try {
-      return await this.aiAssessmentService.generateAudioSummary(
-        text,
-        language,
-        studentId,
-        assessmentId,
-      );
-    } catch (error) {
-      throw new HttpException(
-        error.message || 'Failed to generate audio',
-        error.status || HttpStatus.INTERNAL_SERVER_ERROR,
-      );
-    }
   }
 
   @UseGuards(StaffGuard)

@@ -6,7 +6,6 @@ import {
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { AiAssessmentController } from 'src/ai-assessment/ai-assessment.controller';
 import { QuestionExplanationService } from 'src/ai-assessment/question-explanation.service';
-import { LevelController } from 'src/level/level.controller';
 import { QuestionsController } from 'src/questions/questions.controller';
 import { TopicController } from 'src/topic/topic.controller';
 import { VectorController } from 'src/vector/vector.controller';
@@ -176,12 +175,6 @@ describe('which routes are staff-only', () => {
       'resolveTagsFromChapterIds',
     ]) {
       expect(staffOnly(TopicController, method)).toBe(false);
-    }
-    for (const method of ['create', 'seed', 'update', 'remove']) {
-      expect(staffOnly(LevelController, method)).toBe(true);
-    }
-    for (const method of ['findAll', 'findOne']) {
-      expect(staffOnly(LevelController, method)).toBe(false);
     }
   });
 

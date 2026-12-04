@@ -81,14 +81,7 @@ function chain(result: unknown[]) {
 
 function buildService(answers: unknown[][]) {
   const db = { select: () => chain(answers.shift() ?? []) };
-  return new AiAssessmentService(
-    {} as never,
-    {} as never,
-    {} as never,
-    {} as never,
-    {} as never,
-    db as never,
-  );
+  return new AiAssessmentService(db as never);
 }
 
 /** A set's questions as the database returns them: by position. */

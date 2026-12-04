@@ -40,23 +40,4 @@ export class OpenAIProvider implements LLMProvider {
     }
   }
 
-  async generateSpeech(inputText: string, language = "hi") {
-    const voices = {
-      en: "coral",
-      hi: "coral",
-      kn: "alloy",
-      mr: "verse",
-    };
-
-    const enhanced = `${inputText}. Add a small fresh extension in the same context.`;
-
-    const mp3 = await this.client.audio.speech.create({
-      model: "gpt-4o-mini-tts",
-      voice: voices[language] || voices.hi,
-      input: enhanced,
-      instructions: `Speak naturally in ${language} with a warm and friendly tone.`,
-    });
-
-    return Buffer.from(await mp3.arrayBuffer());
-  }
 }

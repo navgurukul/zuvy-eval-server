@@ -4,9 +4,7 @@ import {
   Get,
   Post,
   Body,
-  Patch,
   Param,
-  Delete,
   Req,
   UseGuards,
   Query,
@@ -18,7 +16,6 @@ import { Request } from 'express';
 import { AiAssessmentService } from './ai-assessment.service';
 import {
   CreateAiAssessmentDto,
-  GenerateAssessmentDto,
   ScheduleAssessmentDto,
   PublishAssessmentDto,
   ScoreSubmitDto,
@@ -113,27 +110,6 @@ export class AiAssessmentController {
       staffOrgOf(req),
     );
   }
-
-  // @Post('/generate/all')
-  // @ApiOperation({ summary: 'Generate mcqs' })
-  // @ApiBody({
-  //   type: Object,
-  //   examples: {
-  //     basicExample: {
-  //       summary: 'Generate Mcqs.',
-  //       value: { aiAssessmentId: 800 },
-  //     },
-  //   },
-  // })
-  // @ApiResponse({
-  //   status: 200,
-  //   description: 'Assessment successfully submitted and evaluated.',
-  // })
-  // @ApiResponse({ status: 400, description: 'Invalid assessment data.' })
-  // generate(@Body() generateAssessmentDto: GenerateAssessmentDto, @Req() req) {
-  //   const userId = req.user?.sub;
-  //   return this.aiAssessmentCrudService.generate(userId, generateAssessmentDto);
-  // }
 
   @Post('/submit-score')
   @ApiOperation({

@@ -3,17 +3,10 @@ import {
   ForbiddenException,
   Inject,
   Injectable,
-  InternalServerErrorException,
   Logger,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
-import {
-  CreateAiAssessmentDto,
-  GenerateAssessmentDto,
-} from './dto/create-ai-assessment.dto';
-import { zuvyBatchEnrollments, users } from 'src/db/schema/parentSchema';
-import { questionStudentAnswerRelation } from 'src/db/schema/questionStdAns';
 import { studentAnswers } from 'src/db/schema/studentAnswer';
 import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { levels } from 'src/db/schema/level';
@@ -22,98 +15,20 @@ import {
   aiAssessment,
   madeByEarlierFlow,
 } from 'src/db/schema/ai-assessment';
-import { correctAnswers } from 'src/db/schema/correctAns';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
-import {
-  SubmitAssessmentDto,
-  ScoreSubmitDto,
-} from './dto/create-ai-assessment.dto';
-import { LlmService } from 'src/llm/llm.service';
-import {
-  answerEvaluationPrompt,
-  generateMcqPrompt,
-} from './system_prompts/system_prompts';
-import { parseLlmEvaluation } from 'src/llm/llm_response_parsers/evaluationParser';
-import { QuestionEvaluationService } from 'src/questions-by-llm/question-evaluation.service';
-import { eq, and, or, asc, desc, inArray, sum, sql } from 'drizzle-orm';
+import { ScoreSubmitDto } from './dto/create-ai-assessment.dto';
+import { eq, and, or, asc, desc, inArray, sql } from 'drizzle-orm';
 import { aiAssessmentQuestions } from './ai-assessment.questions.schema';
 import { orderForStudent } from './student-question-order.util';
 import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
-import { parseLlmMcq } from 'src/llm/llm_response_parsers/mcqParser';
-import { QuestionsByLlmService } from 'src/questions-by-llm/questions-by-llm.service';
 import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { LLMUsageService } from 'src/llm/llmUsage.service';
-import { StorageService } from 'src/storage/storage.service';
 import { scoreSubmission, submissionsClosed } from './submit-score.util';
-// import { encode } from '@toon-format/toon';
 
 @Injectable()
 export class AiAssessmentService {
   private readonly logger = new Logger(AiAssessmentService.name);
-  constructor(
-    private readonly llmService: LlmService,
-    private readonly questionEvaluationService: QuestionEvaluationService,
-    private readonly questionByLlmService: QuestionsByLlmService,
-    private readonly storageService: StorageService,
-    private readonly llmUsageService: LLMUsageService,
-    @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
-  ) {}
-
-  async saveTokenUsage(
-    aiAssessmentId: number,
-    response: any,
-    db?: Pick<NodePgDatabase, 'insert'>,
-  ) {
-    const usageData = {
-      aiAssessmentId,
-      provider: response?.provider ?? 'openai',
-      prompt:
-        response?.request?.messages?.map((m) => m.content).join('\n') ?? '',
-      responseText: response?.message?.content ?? '',
-      latencyMs: response?.latencyMs ?? 0,
-      usage: response?.usage ?? null,
-      createdAt: new Date(),
-    };
-
-    await this.llmUsageService.save(usageData, db);
-  }
-
-  /**
-   * Returns the score plus the per-question verdicts behind it, so LLM-written
-   * feedback can be labelled with the same result that produced the score
-   * rather than with the model's own opinion of correctness.
-   */
-  async countScore(submitAssessmentDto: SubmitAssessmentDto) {
-    const { answers } = submitAssessmentDto;
-    let score = 0;
-    const correctByQuestionId = new Map<string, boolean>();
-
-    for (const q of answers) {
-      if (!q.selectedAnswerByStudent) {
-        // Unattempted counts as incorrect, matching the score.
-        correctByQuestionId.set(String(q.id), false);
-        continue;
-      }
-      const correct = await this.db
-        .select()
-        .from(correctAnswers)
-        .where(
-          and(
-            eq(correctAnswers.questionId, q.id),
-            eq(correctAnswers.correctOptionId, q.selectedAnswerByStudent.id),
-          ),
-        )
-        .limit(1);
-
-      const isCorrect = correct.length > 0;
-      correctByQuestionId.set(String(q.id), isCorrect);
-      if (isCorrect) {
-        score++;
-      }
-    }
-    return { score, totalQuestions: answers.length, correctByQuestionId };
-  }
+  constructor(@Inject(DRIZZLE_DB) private readonly db: NodePgDatabase) {}
 
   /**
    * Scores a student's submission and records it, once.
@@ -504,152 +419,6 @@ export class AiAssessmentService {
     return false;
   }
 
-  async submitLlmAssessment(
-    studentId: number,
-    submitAssessmentDto: SubmitAssessmentDto,
-  ) {
-    try {
-      const { answers, aiAssessmentId } = submitAssessmentDto;
-
-      // Everything that only reads, and the call to the model, happen
-      // before the transaction. It used to open first and stay open through
-      // all of them: harmless on one shared connection, but each request
-      // has its own now, and one held idle for as long as a model takes to
-      // answer is one no other student can use.
-      const [assessmentRow] = await this.db
-        .select({
-          status: aiAssessment.status,
-          startDatetime: aiAssessment.startDatetime,
-          bootcampId: aiAssessment.bootcampId,
-        })
-        .from(aiAssessment)
-        .where(and(eq(aiAssessment.id, aiAssessmentId), madeByEarlierFlow()))
-        .limit(1);
-
-      if (
-        !assessmentRow ||
-        !this.isAssessmentAvailable(
-          assessmentRow.status,
-          assessmentRow.startDatetime,
-        )
-      ) {
-        throw new BadRequestException('Assessment is not yet available');
-      }
-
-      const { score, totalQuestions, correctByQuestionId } =
-        await this.countScore(submitAssessmentDto);
-      const totalScore = (score / totalQuestions) * 100;
-      const level = await this.calculateStudentLevel(totalScore);
-
-      const evaluationPrompt = answerEvaluationPrompt(answers);
-      const llmResponse =
-        await this.llmService.generateCompletion(evaluationPrompt);
-      const responseText = llmResponse.text;
-
-      let rawEvaluationText: string | null = null;
-      if (!responseText) rawEvaluationText = null;
-      else if (typeof responseText === 'string')
-        rawEvaluationText = responseText;
-      else if (typeof llmResponse === 'object') {
-        rawEvaluationText =
-          llmResponse.text ??
-          llmResponse.content ??
-          llmResponse.response ??
-          llmResponse.output ??
-          JSON.stringify(llmResponse);
-      } else {
-        rawEvaluationText = String(responseText);
-      }
-
-      // Parse & validate BEFORE returning to client
-      let parsedEvaluation: any = null;
-      let parseError: string | null = null;
-
-      if (rawEvaluationText) {
-        try {
-          parsedEvaluation = parseLlmEvaluation(rawEvaluationText);
-        } catch (err) {
-          parseError = (err as Error).message;
-        }
-      } else {
-        parseError = 'Empty LLM response.';
-      }
-
-      // Correctness belongs to the server. Overwrite whatever the model
-      // implied so the results screen cannot contradict the score above.
-      if (Array.isArray(parsedEvaluation?.evaluations)) {
-        for (const item of parsedEvaluation.evaluations) {
-          item.status = correctByQuestionId.get(String(item.id))
-            ? 'correct'
-            : 'incorrect';
-        }
-      }
-
-      // What the submission stores, all of it or none of it, as before:
-      // the answers, the level, the attempt marked done, the model's usage
-      // and its evaluations. Every write goes through the transaction.
-      await this.db.transaction(async (tx) => {
-        const answeredAt = new Date().toISOString();
-        if (answers.length > 0) {
-          await tx.insert(questionStudentAnswerRelation).values(
-            answers.map((q) => ({
-              studentId,
-              questionId: q.id,
-              answer: q.selectedAnswerByStudent?.id ?? null,
-              answeredAt,
-            })),
-          );
-        }
-
-        await tx.insert(studentLevelRelation).values({
-          studentId,
-          levelId: level.id,
-          aiAssessmentId,
-          bootcampId: assessmentRow.bootcampId,
-          assignedAt: new Date().toISOString(),
-        });
-
-        await tx
-          .update(studentAssessment)
-          .set({
-            status: 1, // completed
-            updatedAt: new Date().toISOString(),
-          } as any)
-          .where(
-            and(
-              eq(studentAssessment.studentId, studentId),
-              eq(studentAssessment.aiAssessmentId, aiAssessmentId),
-            ),
-          );
-
-        await this.saveTokenUsage(aiAssessmentId, llmResponse, tx);
-        await this.questionEvaluationService.saveEvaluations(
-          parsedEvaluation,
-          studentId,
-          aiAssessmentId,
-          tx,
-        );
-      });
-
-      return {
-        totalQuestions,
-        score: Math.round(score * 100) / 100,
-        level: level.grade,
-        performance: level.meaning,
-        hardship: level.hardship,
-        evaluation: parsedEvaluation ?? null,
-        rawEvaluationText: parsedEvaluation ? null : rawEvaluationText,
-        parseError,
-      };
-    } catch (error) {
-      this.logger.error(
-        'Error submitting LLM assessment:',
-        error instanceof Error ? error.message : String(error),
-      );
-      throw error;
-    }
-  }
-
   /**
    * The grade a percentage earns, and with it the question set the student
    * gets next.
@@ -833,55 +602,4 @@ export class AiAssessmentService {
     };
   }
 
-  async getTotalBufferedQuestions(assessmentIds: number[]) {
-    try {
-      if (!assessmentIds || assessmentIds.length === 0) return 0;
-
-      const [result] = await this.db
-        .select({
-          totalBufferedQuestions: sum(aiAssessment.totalQuestionsWithBuffer).as(
-            'totalBufferedQuestions',
-          ),
-        })
-        .from(aiAssessment)
-        .where(inArray(aiAssessment.id, assessmentIds));
-
-      return Number(result?.totalBufferedQuestions || 0);
-    } catch (error) {
-      this.logger.error('Error fetching total buffered questions:', error);
-      throw new InternalServerErrorException(
-        'Failed to fetch total buffered questions',
-      );
-    }
-  }
-
-  async generateAudioSummary(
-    text: string,
-    language: string,
-    studentId: string,
-    assessmentId: string,
-  ) {
-    try {
-      const audioBuffer = await this.llmService.generateAudioSummary(
-        text,
-        language,
-      );
-      const { audioUrl } = await this.storageService.uploadAudioToS3(
-        audioBuffer,
-        studentId,
-        assessmentId,
-      );
-
-      return { audioUrl };
-    } catch (error) {
-      this.logger.error(
-        `Audio generation failed for student=${studentId}, assessment=${assessmentId}`,
-        error.stack,
-      );
-
-      throw new InternalServerErrorException(
-        'Failed to generate audio. Please try again later.',
-      );
-    }
-  }
 }

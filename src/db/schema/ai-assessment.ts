@@ -28,6 +28,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { main, zuvyBootcamps, zuvyModuleChapter } from "./parentSchema";
 import { zuvyCourseModules } from "src/topic/db/topic.schema";
+import { zuvyBootcampsRO } from "./zuvy-readonly.schema";
 
 export const assessmentScopeEnum = pgEnum('assessment_scope', ['bootcamp', 'domain']);
 export const assessmentStatusEnum = pgEnum('assessment_status', ['draft', 'scheduled', 'published']);
@@ -109,6 +110,18 @@ export const aiAssessment = main.table("ai_assessment", {
  * assessment up adds this to its condition.
  */
 export const madeByEarlierFlow = () => isNull(aiAssessment.wizardStep);
+
+/**
+ * An assessment of one of this org's courses.
+ *
+ * The earlier staff routes looked an assessment up by its id alone, so staff
+ * of one org could open another org's sets with their answers, unpublish
+ * it or map it again. Null is a super admin, who is held to no org.
+ */
+export const inOrg = (orgId: number | null) =>
+  orgId === null
+    ? undefined
+    : sql`exists (select 1 from ${zuvyBootcampsRO} where ${zuvyBootcampsRO.id} = ${aiAssessment.bootcampId} and ${zuvyBootcampsRO.organizationId} = ${orgId})`;
 
 /**
  * An assessment made by the redesigned wizard, under /adaptive-assessment.

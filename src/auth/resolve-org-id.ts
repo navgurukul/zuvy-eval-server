@@ -53,3 +53,14 @@ export function resolveOrgId(req: OrgAwareRequest): number {
   }
   return fromQuery;
 }
+
+/**
+ * The org a staff route holds its caller to: their own, or none (null) for
+ * a super admin, the one role that may act in any org.
+ *
+ * For routes that never asked which org the caller is in. A super admin
+ * names none on them today, so none is asked of one.
+ */
+export function staffOrgOf(req: OrgAwareRequest): number | null {
+  return isSuperAdmin(req.user) ? null : resolveOrgId(req);
+}

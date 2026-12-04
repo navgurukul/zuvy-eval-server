@@ -1,4 +1,6 @@
 import { and, eq } from 'drizzle-orm';
+import { AiAssessmentMappingHelpers } from 'src/ai-assessment/ai-assessment.mapping.helpers';
+import { AiAssessmentMappingService } from 'src/ai-assessment/ai-assessment.mapping.service';
 import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
 import { withIsoTimes } from 'src/adaptive-assessment/iso-times.interceptor';
@@ -981,7 +983,7 @@ describe('the earlier flow, beside the wizard', () => {
     expect(
       await codeOf(s.earlierStudents.getAssessmentTimeStatus(baselineId)),
     ).toBe('NotFoundException');
-    expect(await codeOf(s.earlierStaff.draftAssessment(baselineId))).toBe(
+    expect(await codeOf(s.earlierStaff.draftAssessment(baselineId, ORG))).toBe(
       'NotFoundException',
     );
     expect(
@@ -1098,7 +1100,7 @@ describe('the earlier flow, beside the wizard', () => {
     };
 
     // Published again, as an instructor does to move the end date.
-    await s.earlierStaff.publishAssessment(twice.id, inDays(3));
+    await s.earlierStaff.publishAssessment(twice.id, ORG, inDays(3));
 
     // Moved to Set A, most of what they answered would no longer be theirs.
     expect(await setOf(finished)).toBe(setC.id);
@@ -1109,7 +1111,12 @@ describe('the earlier flow, beside the wizard', () => {
       .update(studentAssessment)
       .set({ questionSetId: setC.id })
       .where(eq(studentAssessment.aiAssessmentId, twice.id));
-    await s.earlierStaff.scheduleAssessment(twice.id, inDays(1), inDays(3));
+    await s.earlierStaff.scheduleAssessment(
+      twice.id,
+      ORG,
+      inDays(1),
+      inDays(3),
+    );
     expect(await setOf(finished)).toBe(setC.id);
     expect(await setOf(waiting)).toBe(setA.id);
 
@@ -1124,6 +1131,96 @@ describe('the earlier flow, beside the wizard', () => {
       .delete(aiAssessmentQuestionSets)
       .where(eq(aiAssessmentQuestionSets.aiAssessmentId, twice.id));
     await engine.db.delete(aiAssessment).where(eq(aiAssessment.id, twice.id));
+  });
+
+  it('keeps the staff of one org away from the assessments of another', async () => {
+    const [theirs] = await engine.db
+      .insert(aiAssessment)
+      .values({
+        bootcampId: BOOTCAMP,
+        chapterId: CHAPTER.QUIZ,
+        moduleId: MODULE,
+        title: 'Of this org',
+        objective: 'wug',
+        totalNumberOfQuestions: 2,
+        totalQuestionsWithBuffer: 4,
+        status: 'published',
+        startDatetime: inDays(-1),
+      } as never)
+      .returning();
+    await engine.db.insert(aiAssessmentQuestionSets).values({
+      aiAssessmentId: theirs.id,
+      setIndex: 1,
+      label: 'BASELINE',
+      levelCode: null,
+      status: 'generated',
+    } as never);
+    const helpers = new AiAssessmentMappingHelpers(
+      engine.db,
+      {} as never,
+      {} as never,
+      s.topics,
+    );
+    const mapping = new AiAssessmentMappingService(engine.db, helpers);
+    const statusNow = async () =>
+      (
+        await engine.db
+          .select({ status: aiAssessment.status })
+          .from(aiAssessment)
+          .where(eq(aiAssessment.id, theirs.id))
+      )[0].status;
+
+    // To staff of the other org it is not there: not to unpublish, publish
+    // or schedule, not to read its sets with their answers, not to map.
+    for (const act of [
+      () => s.earlierStaff.draftAssessment(theirs.id, OTHER_ORG),
+      () => s.earlierStaff.publishAssessment(theirs.id, OTHER_ORG),
+      () => s.earlierStaff.scheduleAssessment(theirs.id, OTHER_ORG, inDays(1)),
+      () => mapping.getInstructorQuestionSetsPreview(theirs.id, OTHER_ORG),
+      () => helpers.loadAssessment(engine.db as never, theirs.id, OTHER_ORG),
+    ]) {
+      expect(await codeOf(act())).toBe('NotFoundException');
+    }
+    expect(await statusNow()).toBe('published');
+    // Nor may they make an assessment in one of its courses.
+    expect(
+      await codeOf(
+        s.earlierStaff.create(
+          STAFF.userId,
+          {
+            bootcampId: BOOTCAMP,
+            chapterId: CHAPTER.QUIZ,
+            title: 'Not theirs to make',
+            objective: 'wug',
+            totalNumberOfQuestions: 2,
+          } as never,
+          OTHER_ORG,
+        ),
+      ),
+    ).toBe('ForbiddenException');
+
+    // Its own staff, and a super admin, are served as before.
+    expect(
+      await mapping.getInstructorQuestionSetsPreview(theirs.id, ORG),
+    ).toMatchObject({ aiAssessmentId: theirs.id, title: 'Of this org' });
+    expect(
+      (await helpers.loadAssessment(engine.db as never, theirs.id, null)).id,
+    ).toBe(theirs.id);
+    expect(await s.earlierStaff.draftAssessment(theirs.id, ORG)).toMatchObject({
+      status: 'draft',
+    });
+    expect(
+      await s.earlierStaff.publishAssessment(theirs.id, null),
+    ).toMatchObject({ status: 'published' });
+
+    // Nothing of it is left for the tests that follow.
+    await engine.db
+      .delete(studentAssessment)
+      .where(eq(studentAssessment.aiAssessmentId, theirs.id));
+    await engine.db
+      .delete(aiAssessmentQuestionSets)
+      .where(eq(aiAssessmentQuestionSets.aiAssessmentId, theirs.id));
+    await engine.db.delete(aiAssessment).where(eq(aiAssessment.id, theirs.id));
   });
 
   it('finds a super admin org from the query, and says when there is none', async () => {

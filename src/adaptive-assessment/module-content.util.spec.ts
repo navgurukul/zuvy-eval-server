@@ -3,7 +3,6 @@ import {
   chapterTypeOf,
   codingPercentage,
   collectResults,
-  eligibilityOf,
   gradedChaptersOf,
   isGraded,
   quizIdsOf,
@@ -122,66 +121,6 @@ describe('which chapters are graded', () => {
       [12, 'coding_problem'],
       [11, 'quiz'],
     ]);
-  });
-});
-
-describe('eligibilityOf', () => {
-  it('refuses a module with no quiz or coding chapter and only an open-ended assessment', () => {
-    // Design page 1: "'Module Assessment' only has open-ended questions, so
-    // it doesn't count."
-    const result = eligibilityOf([
-      article,
-      assessmentWith({ hasOpenEnded: true }),
-    ]);
-
-    expect(result.eligible).toBe(false);
-    expect(result.requirements[0]).toEqual({
-      key: 'quiz_or_coding_chapter',
-      met: false,
-      chapters: [],
-    });
-    expect(result.requirements[1]).toEqual({
-      key: 'assessment_with_mcq_or_coding',
-      met: false,
-      chapters: [
-        {
-          chapterId: 13,
-          title: 'Module Assessment',
-          hasMcq: false,
-          hasCoding: false,
-          onlyOpenEnded: true,
-        },
-      ],
-    });
-  });
-
-  it('accepts a module with one quiz chapter', () => {
-    const result = eligibilityOf([article, quiz]);
-
-    expect(result.eligible).toBe(true);
-    expect(result.requirements[0]).toMatchObject({
-      met: true,
-      chapters: [{ chapterId: 11, title: 'Closures Quiz', type: 'quiz' }],
-    });
-    expect(result.requirements[1].met).toBe(false);
-  });
-
-  it('accepts a module whose only graded chapter is an assessment with an MCQ', () => {
-    const result = eligibilityOf([assessmentWith({ hasMcq: true })]);
-
-    expect(result.eligible).toBe(true);
-    expect(result.requirements[0].met).toBe(false);
-    expect(result.requirements[1]).toMatchObject({
-      met: true,
-      chapters: [{ hasMcq: true, onlyOpenEnded: false }],
-    });
-  });
-
-  it('does not count a quiz chapter that has no questions', () => {
-    expect(eligibilityOf([chapter({ topicId: 4, quizIds: [] })]).eligible).toBe(
-      false,
-    );
-    expect(eligibilityOf([]).eligible).toBe(false);
   });
 });
 

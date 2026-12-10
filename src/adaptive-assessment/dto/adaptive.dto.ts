@@ -161,7 +161,10 @@ export class SaveBlueprintDto {
   @Type(() => DistributionRowDto)
   distribution: DistributionRowDto[];
 
-  /** Not needed for a Baseline, whose one set goes to every student. */
+  /**
+   * Optional: the graded chapters that decide a student's set. With none,
+   * every student gets Set C; a Baseline's one set goes to everyone anyway.
+   */
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })

@@ -37,7 +37,7 @@ import {
 import { AttemptService } from './attempt.service';
 import { fail } from './errors';
 import { ModuleContentService } from './module-content.service';
-import { eligibilityOf, gradedChaptersOf } from './module-content.util';
+import { gradedChaptersOf } from './module-content.util';
 import { PoolService, Tx, lockModule } from './pool.service';
 import {
   LevelSignalEntry,
@@ -111,17 +111,20 @@ export class AdaptiveAssessmentService {
 
   // ─── Before creating ─────────────────────────────────────────────────
 
-  /** Whether an adaptive assessment can be created in the module, and why not. */
+  /**
+   * Whether an adaptive assessment can be created in the module: always. It
+   * used to need a quiz, coding or assessment chapter beside it, and leans
+   * on no other chapter now. What the page still asks this for is whether
+   * the one it is about to create would be the Baseline.
+   */
   async eligibility(moduleId: number, caller: Caller) {
     const module = await this.access.moduleFor(moduleId, caller);
-    const [chapters, existing] = await Promise.all([
-      this.moduleContent.chaptersOfModule(moduleId),
-      this.moduleAssessments(moduleId),
-    ]);
+    const existing = await this.moduleAssessments(moduleId);
     return {
       moduleId: module.moduleId,
       moduleName: module.name,
-      ...eligibilityOf(chapters),
+      eligible: true,
+      requirements: [],
       wouldBeBaseline: existing.length === 0,
     };
   }
@@ -172,14 +175,6 @@ export class AdaptiveAssessmentService {
         'That chapter is not part of this module.',
       );
     }
-    if (!eligibilityOf(chapters).eligible) {
-      throw fail(
-        409,
-        'MODULE_NOT_ELIGIBLE',
-        "You can't create an adaptive assessment in this module yet. It needs a Quiz or Coding Problem chapter, or an Assessment chapter with at least one MCQ or coding problem.",
-      );
-    }
-
     const created = await this.db.transaction(async (tx) => {
       await lockModule(tx, module.moduleId);
       const [other] = await tx
@@ -299,9 +294,9 @@ export class AdaptiveAssessmentService {
     // is in never change, so nothing is lost by reading them unlocked - and
     // the transaction that follows needs no connection but its own.
     const described = await this.access.assessmentFor(id, caller);
-    if (!described.isBaseline || levelSignal) {
-      await this.assertLevelSignal(described, levelSignal ?? []);
-    }
+    // No chapter has to count toward the level: only a signal that is given
+    // is checked. With none, every student gets Set C.
+    if (levelSignal) await this.assertLevelSignal(described, levelSignal);
 
     const updated = await this.editing(id, caller, async (tx, assessment) => {
       const unchanged =

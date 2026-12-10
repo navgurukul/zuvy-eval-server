@@ -7,6 +7,10 @@ import { withIsoTimes } from 'src/adaptive-assessment/iso-times.interceptor';
 import { aiAssessment } from 'src/db/schema/ai-assessment';
 import { levels } from 'src/db/schema/level';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
+import {
+  zuvyChaptersRO,
+  zuvyModulesRO,
+} from 'src/db/schema/zuvy-readonly.schema';
 import { studentAnswers } from 'src/db/schema/studentAnswer';
 import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import {
@@ -64,18 +68,13 @@ describe('an instructor takes a Baseline from eligibility to live', () => {
   it('checks the module, and is offered the latest three graded chapters', async () => {
     const eligibility = await s.assessments.eligibility(MODULE, STAFF);
 
-    expect(eligibility).toMatchObject({
+    expect(eligibility).toEqual({
+      moduleId: MODULE,
+      moduleName: 'JavaScript Fundamentals',
       eligible: true,
+      requirements: [],
       wouldBeBaseline: true,
     });
-    const withAssessment = eligibility.requirements.find(
-      (r) => r.key === 'assessment_with_mcq_or_coding',
-    )!;
-    expect(withAssessment.met).toBe(true);
-    // "only has open-ended questions, so it doesn't count"
-    expect(
-      withAssessment.chapters.find((c) => c.chapterId === CHAPTER.ESSAY_ONLY),
-    ).toMatchObject({ onlyOpenEnded: true });
 
     const { chapters } = await s.assessments.gradedChapters(MODULE, STAFF);
     expect(chapters.map((c) => [c.chapterId, c.weightage])).toEqual([
@@ -378,7 +377,7 @@ describe('staff read the reports', () => {
 describe('a second assessment in the module', () => {
   let id: number;
 
-  it('is not the Baseline, needs a level signal, and builds six sets', async () => {
+  it('is not the Baseline, may count chapters toward a level, and builds six sets', async () => {
     const created = await s.assessments.create(
       {
         moduleId: MODULE,
@@ -398,9 +397,11 @@ describe('a second assessment in the module', () => {
       { topicId: ids.Wug, easy: 1, medium: 1, hard: 1 },
       { topicId: ids.Lorp, easy: 1, medium: 1, hard: 0 },
     ];
+    // No chapter has to count: saved without any, it has no level signal.
     expect(
-      await codeOf(s.assessments.saveBlueprint(id, { distribution }, STAFF)),
-    ).toBe('LEVEL_SIGNAL_INVALID');
+      (await s.assessments.saveBlueprint(id, { distribution }, STAFF))
+        .assessment.levelSignal,
+    ).toEqual([]);
 
     const saved = await s.assessments.saveBlueprint(
       id,
@@ -572,6 +573,104 @@ describe('a six-set assessment gives each student the set their results earn', (
     const grade = await s.reports.studentGrade(MODULE, ARJUN);
     expect(grade.assessmentRemoved).toBe(true);
     expect(grade.sources).toContain('an earlier assessment');
+  });
+});
+
+describe('a module with no chapter but the adaptive one', () => {
+  const BARE_MODULE = 897;
+  const ITS_CHAPTER = 6800;
+  const NEW_IN_IT = {
+    moduleId: BARE_MODULE,
+    chapterId: ITS_CHAPTER,
+    objective: 'wug',
+    expectedOutcomes: 'lorp',
+    questionsPerSet: 5,
+  };
+
+  it('has a Baseline and a six-set assessment, and every student sits Set C', async () => {
+    await engine.db
+      .insert(zuvyModulesRO)
+      .values([
+        { id: BARE_MODULE, bootcampId: BOOTCAMP, name: 'Nothing else in it' },
+      ]);
+    await engine.db.insert(zuvyChaptersRO).values([
+      {
+        id: ITS_CHAPTER,
+        title: 'Adaptive Assessment',
+        topicId: 9,
+        moduleId: BARE_MODULE,
+        order: 1,
+      },
+    ]);
+
+    // It used to be refused here: the module has no quiz, coding or
+    // assessment chapter for students to be told apart by.
+    expect(await s.assessments.eligibility(BARE_MODULE, STAFF)).toMatchObject({
+      eligible: true,
+      wouldBeBaseline: true,
+    });
+    const baseline = await s.assessments.create(
+      { ...NEW_IN_IT, title: 'On its own' },
+      STAFF,
+    );
+    expect(baseline.isBaseline).toBe(true);
+
+    // The one after it has six sets and nothing to choose between them by.
+    const second = await s.assessments.create(
+      { ...NEW_IN_IT, title: 'On its own, again' },
+      STAFF,
+    );
+    expect(second.isBaseline).toBe(false);
+    const ids = await topicIds(s);
+    await s.assessments.saveBlueprint(
+      second.id,
+      { distribution: [{ topicId: ids.Lorp, easy: 2, medium: 2, hard: 1 }] },
+      STAFF,
+    );
+    expect((await s.assessments.buildPool(second.id, STAFF)).sets).toHaveLength(
+      6,
+    );
+    await s.assessments.updateSettings(
+      second.id,
+      {
+        passingPercentage: 60,
+        timeLimitMinutes: 20,
+        proctoring: { copyPaste: false, tabChange: true, maxViolations: 2 },
+      },
+      STAFF,
+    );
+    await s.assessments.publish(second.id, { mode: 'now' }, STAFF);
+
+    // Priya has results in the other module. Nothing counts here.
+    await s.attempts.start(second.id, PRIYA);
+    await s.attempts.start(second.id, ARJUN);
+    const list = await s.reports.submissions(second.id, STAFF);
+    const setOf = (studentId: number) =>
+      list.submissions.find((x) => x.studentId === studentId)!.set!.levelCode;
+    expect([setOf(PRIYA), setOf(ARJUN)]).toEqual(['C', 'C']);
+
+    // And the rest of a student's way through it reads no other chapter:
+    // the card, the submit, the result and the grade this module gives.
+    expect(await s.attempts.state(BARE_MODULE, PRIYA)).toMatchObject({
+      assessmentId: second.id,
+      state: 'in_progress',
+    });
+    expect(await s.attempts.submit(second.id, [], PRIYA)).toMatchObject({
+      score: 0,
+      totalQuestions: 5,
+    });
+    expect((await s.attempts.result(second.id, PRIYA)).questions).toHaveLength(
+      5,
+    );
+    // The module's grade is this assessment alone: nothing else is in it.
+    expect(await s.reports.studentGrade(BARE_MODULE, PRIYA)).toMatchObject({
+      grade: 0,
+      sources: ['On its own, again'],
+    });
+    const grades = await s.reports.moduleGrades(BARE_MODULE, STAFF);
+    expect(grades.students.find((x) => x.studentId === PRIYA)!.noResults).toBe(
+      false,
+    );
   });
 });
 

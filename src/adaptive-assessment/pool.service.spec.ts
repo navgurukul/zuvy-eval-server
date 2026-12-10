@@ -227,20 +227,27 @@ describe('building the pool', () => {
     ).toBe('DISTRIBUTION_TOTAL_MISMATCH');
   });
 
-  it('is refused without a level signal, except for a Baseline', async () => {
+  it('builds with no level signal: no other chapter has to count', async () => {
     const without = { levelSignal: null };
 
-    expect(
-      await codeOf(build([]).service.build(assessment(without), ORG)),
-    ).toBe('LEVEL_SIGNAL_INVALID');
-    expect(
-      await codeOf(
-        build([ENOUGH_FOR_ONE, [], []]).service.build(
-          assessment({ ...without, isBaseline: true }),
-          ORG,
-        ),
-      ),
-    ).toBeNull();
+    const six = await build([ENOUGH_FOR_SIX, [], []]).service.build(
+      assessment(without),
+      ORG,
+    );
+    const one = await build([ENOUGH_FOR_ONE, [], []]).service.build(
+      assessment({ ...without, isBaseline: true }),
+      ORG,
+    );
+
+    expect(six.sets.map((s) => s.levelCode)).toEqual([
+      'A+',
+      'A',
+      'B',
+      'C',
+      'D',
+      'E',
+    ]);
+    expect(one.sets).toHaveLength(1);
   });
 
   it('stores nothing when the bank is short, and says what is missing', async () => {

@@ -493,6 +493,10 @@ describe('storing generated questions', () => {
 describe('the pieces as Nest puts them together', () => {
   it('finds what tracking leans on in the modules it imports', async () => {
     process.env.JWT_SECRET_KEY = 'a-test-key-that-signs-nothing';
+    // The model clients refuse to be made without a key, and GitHub's runner
+    // has none. Nothing here calls a model.
+    process.env.OPENAI_KEY ||= 'wug';
+    process.env.GOOGLE_GENAI_API_KEY ||= 'wug';
     const moduleRef = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),

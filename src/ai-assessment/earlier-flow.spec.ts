@@ -20,25 +20,13 @@ const ONLY_ITS_OWN = '"wizard_step" is null';
 
 function staff(answers: unknown[][]) {
   const { db, log } = fakeDb(answers);
-  const service = new AiAssessmentCrudService(
-    db as never,
-    {} as never,
-    {} as never,
-    {} as never,
-  );
+  const service = new AiAssessmentCrudService(db as never);
   return { service, log };
 }
 
 function students(answers: unknown[][]) {
   const { db, log } = fakeDb(answers);
-  const service = new AiAssessmentService(
-    {} as never,
-    {} as never,
-    {} as never,
-    {} as never,
-    {} as never,
-    db as never,
-  );
+  const service = new AiAssessmentService(db as never);
   return { service, log };
 }
 

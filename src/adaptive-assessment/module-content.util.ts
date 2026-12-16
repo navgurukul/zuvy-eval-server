@@ -3,11 +3,12 @@ import { CHAPTER_TOPIC } from 'src/db/schema/zuvy-readonly.schema';
 /**
  * What a module's chapters are, and how a student did in them.
  *
- * An adaptive assessment leans on the rest of its module twice: it can only
- * be created where students have something graded to be told apart by, and a
- * student's set is chosen from their results in those graded chapters. These
- * are the rules for both, kept free of any database so they can be tested on
- * plain rows. The service that feeds them only fetches.
+ * An adaptive assessment needs none of them. It uses them in two places, and
+ * only when asked to: a student's set is chosen from their results in the
+ * graded chapters an instructor counts toward the level, and a module's
+ * grade is made of every graded chapter. These are the rules for both, kept
+ * free of any database so they can be tested on plain rows. The service that
+ * feeds them only fetches.
  */
 
 export type ChapterType = 'quiz' | 'coding_problem' | 'assessment';
@@ -98,54 +99,6 @@ export function gradedChaptersOf(chapters: ModuleChapter[]): GradedChapter[] {
     ...chapter,
     type: chapterTypeOf(chapter.topicId) as ChapterType,
   }));
-}
-
-/**
- * Whether an adaptive assessment can be created in a module, and why not.
- *
- * Either requirement is enough: a quiz or coding chapter, or an assessment
- * chapter with at least one MCQ or coding problem. Every assessment chapter
- * is reported with what it holds, so the page can name the one that does not
- * count because it "only has open-ended questions".
- */
-export function eligibilityOf(chapters: ModuleChapter[]) {
-  const practice = chapters.filter((c) => {
-    const type = chapterTypeOf(c.topicId);
-    return (type === 'quiz' || type === 'coding_problem') && isGraded(c);
-  });
-  const assessments = chapters.filter(
-    (c) => chapterTypeOf(c.topicId) === 'assessment',
-  );
-
-  const requirements = [
-    {
-      key: 'quiz_or_coding_chapter' as const,
-      met: practice.length > 0,
-      chapters: practice.map((c) => ({
-        chapterId: c.chapterId,
-        title: c.title,
-        type: chapterTypeOf(c.topicId),
-      })),
-    },
-    {
-      key: 'assessment_with_mcq_or_coding' as const,
-      met: assessments.some(isGraded),
-      chapters: assessments.map((c) => {
-        const hasMcq = c.assessment?.hasMcq ?? false;
-        const hasCoding = c.assessment?.hasCoding ?? false;
-        return {
-          chapterId: c.chapterId,
-          title: c.title,
-          hasMcq,
-          hasCoding,
-          onlyOpenEnded:
-            !hasMcq && !hasCoding && (c.assessment?.hasOpenEnded ?? false),
-        };
-      }),
-    },
-  ];
-
-  return { eligible: requirements.some((r) => r.met), requirements };
 }
 
 /**

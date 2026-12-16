@@ -271,18 +271,6 @@ export class AiAssessmentMappingHelpers {
 
   // ─── Embedding query ───────────────────────────────────────────────
 
-  async buildQueryVector(assessment: any): Promise<number[]> {
-    return this.embeddingsService.embed(
-      [
-        assessment.title ?? '',
-        assessment.description ?? '',
-        this.audienceToText(assessment.audience),
-      ]
-        .filter(Boolean)
-        .join(' '),
-    );
-  }
-
   async buildScopedQueryVector(
     assessment: any,
     topicNames: string[],
@@ -694,12 +682,6 @@ export class AiAssessmentMappingHelpers {
       out.push(t);
     }
     return out;
-  }
-
-  private audienceToText(audience: unknown): string {
-    return typeof audience === 'string'
-      ? audience
-      : JSON.stringify(audience ?? '');
   }
 
   // ─── Baseline set creation ─────────────────────────────────────────

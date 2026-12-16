@@ -104,23 +104,6 @@ export class PublishAssessmentDto {
   endDatetime?: string;
 }
 
-// Backwards-compat types used elsewhere in the module.
-export class GenerateAssessmentDto {
-  @IsInt()
-  @Min(1)
-  aiAssessmentId: number;
-
-  @IsInt()
-  @Min(1)
-  bootcampId: number;
-}
-
-export class SubmitAssessmentDto {
-  // left unchanged from existing usage; the full shape already lives in other files.
-  aiAssessmentId: number;
-  answers: any[];
-}
-
 export class ScoreQuestionItemDto {
   @IsInt()
   @Min(1)

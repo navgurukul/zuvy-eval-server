@@ -394,12 +394,13 @@ export type LevelSignalEntry = { chapterId: number; weightage: number };
  * What is wrong with a level signal, as messages for the instructor; empty
  * when it is valid. Weights are whole percentages that add up to 100, and a
  * chapter counts once.
+ *
+ * No chapters at all is valid: an assessment leans on no other chapter
+ * unless the instructor counts some, and with none every student gets Set C.
  */
 export function levelSignalProblems(entries: LevelSignalEntry[]): string[] {
   const problems: string[] = [];
-  if (!Array.isArray(entries) || entries.length === 0) {
-    return ['Choose at least one chapter to count toward the level.'];
-  }
+  if (!Array.isArray(entries) || entries.length === 0) return problems;
   const seen = new Set<number>();
   for (const entry of entries) {
     if (!Number.isInteger(entry?.chapterId) || entry.chapterId <= 0) {

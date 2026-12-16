@@ -8,7 +8,6 @@ import { QuestionIndexOutboxProcessor } from './question-index-outbox.processor'
 import { QuestionIndexProcessor } from './question-index.processor';
 import { QuestionIndexOutboxScheduler } from './question-index-outbox.scheduler';
 import { LlmModule } from 'src/llm/llm.module';
-import { QuestionsByLlmModule } from 'src/questions-by-llm/questions-by-llm.module';
 import { VectorModule } from 'src/vector/vector.module';
 import { DbModule } from 'src/db/db.module';
 import { NotificationzModule } from 'src/notificationz/notificationz.module';
@@ -24,7 +23,6 @@ import { GenerationRequestsService } from './generation-requests.service';
       { name: 'question-index' },
     ),
     LlmModule,
-    QuestionsByLlmModule,
     VectorModule,
     DbModule,
     NotificationzModule,

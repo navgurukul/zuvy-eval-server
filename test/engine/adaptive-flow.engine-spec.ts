@@ -5,14 +5,12 @@ import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.questi
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
 import { withIsoTimes } from 'src/adaptive-assessment/iso-times.interceptor';
 import { aiAssessment } from 'src/db/schema/ai-assessment';
-import { correctAnswers } from 'src/db/schema/correctAns';
 import { levels } from 'src/db/schema/level';
-import { mcqQuestionOptions } from 'src/db/schema/mcqQuestionOpt';
-import { questionsByLLM } from 'src/db/schema/questionByLLm';
-import { questionEvaluation } from 'src/db/schema/questionEval';
-import { questionStudentAnswerRelation } from 'src/db/schema/questionStdAns';
-import { llmUsage } from 'src/db/schema/token_usage';
 import { studentAssessment } from 'src/db/schema/stdAssessment';
+import {
+  zuvyChaptersRO,
+  zuvyModulesRO,
+} from 'src/db/schema/zuvy-readonly.schema';
 import { studentAnswers } from 'src/db/schema/studentAnswer';
 import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import {
@@ -70,18 +68,13 @@ describe('an instructor takes a Baseline from eligibility to live', () => {
   it('checks the module, and is offered the latest three graded chapters', async () => {
     const eligibility = await s.assessments.eligibility(MODULE, STAFF);
 
-    expect(eligibility).toMatchObject({
+    expect(eligibility).toEqual({
+      moduleId: MODULE,
+      moduleName: 'JavaScript Fundamentals',
       eligible: true,
+      requirements: [],
       wouldBeBaseline: true,
     });
-    const withAssessment = eligibility.requirements.find(
-      (r) => r.key === 'assessment_with_mcq_or_coding',
-    )!;
-    expect(withAssessment.met).toBe(true);
-    // "only has open-ended questions, so it doesn't count"
-    expect(
-      withAssessment.chapters.find((c) => c.chapterId === CHAPTER.ESSAY_ONLY),
-    ).toMatchObject({ onlyOpenEnded: true });
 
     const { chapters } = await s.assessments.gradedChapters(MODULE, STAFF);
     expect(chapters.map((c) => [c.chapterId, c.weightage])).toEqual([
@@ -384,7 +377,7 @@ describe('staff read the reports', () => {
 describe('a second assessment in the module', () => {
   let id: number;
 
-  it('is not the Baseline, needs a level signal, and builds six sets', async () => {
+  it('is not the Baseline, may count chapters toward a level, and builds six sets', async () => {
     const created = await s.assessments.create(
       {
         moduleId: MODULE,
@@ -404,9 +397,11 @@ describe('a second assessment in the module', () => {
       { topicId: ids.Wug, easy: 1, medium: 1, hard: 1 },
       { topicId: ids.Lorp, easy: 1, medium: 1, hard: 0 },
     ];
+    // No chapter has to count: saved without any, it has no level signal.
     expect(
-      await codeOf(s.assessments.saveBlueprint(id, { distribution }, STAFF)),
-    ).toBe('LEVEL_SIGNAL_INVALID');
+      (await s.assessments.saveBlueprint(id, { distribution }, STAFF))
+        .assessment.levelSignal,
+    ).toEqual([]);
 
     const saved = await s.assessments.saveBlueprint(
       id,
@@ -578,6 +573,104 @@ describe('a six-set assessment gives each student the set their results earn', (
     const grade = await s.reports.studentGrade(MODULE, ARJUN);
     expect(grade.assessmentRemoved).toBe(true);
     expect(grade.sources).toContain('an earlier assessment');
+  });
+});
+
+describe('a module with no chapter but the adaptive one', () => {
+  const BARE_MODULE = 897;
+  const ITS_CHAPTER = 6800;
+  const NEW_IN_IT = {
+    moduleId: BARE_MODULE,
+    chapterId: ITS_CHAPTER,
+    objective: 'wug',
+    expectedOutcomes: 'lorp',
+    questionsPerSet: 5,
+  };
+
+  it('has a Baseline and a six-set assessment, and every student sits Set C', async () => {
+    await engine.db
+      .insert(zuvyModulesRO)
+      .values([
+        { id: BARE_MODULE, bootcampId: BOOTCAMP, name: 'Nothing else in it' },
+      ]);
+    await engine.db.insert(zuvyChaptersRO).values([
+      {
+        id: ITS_CHAPTER,
+        title: 'Adaptive Assessment',
+        topicId: 9,
+        moduleId: BARE_MODULE,
+        order: 1,
+      },
+    ]);
+
+    // It used to be refused here: the module has no quiz, coding or
+    // assessment chapter for students to be told apart by.
+    expect(await s.assessments.eligibility(BARE_MODULE, STAFF)).toMatchObject({
+      eligible: true,
+      wouldBeBaseline: true,
+    });
+    const baseline = await s.assessments.create(
+      { ...NEW_IN_IT, title: 'On its own' },
+      STAFF,
+    );
+    expect(baseline.isBaseline).toBe(true);
+
+    // The one after it has six sets and nothing to choose between them by.
+    const second = await s.assessments.create(
+      { ...NEW_IN_IT, title: 'On its own, again' },
+      STAFF,
+    );
+    expect(second.isBaseline).toBe(false);
+    const ids = await topicIds(s);
+    await s.assessments.saveBlueprint(
+      second.id,
+      { distribution: [{ topicId: ids.Lorp, easy: 2, medium: 2, hard: 1 }] },
+      STAFF,
+    );
+    expect((await s.assessments.buildPool(second.id, STAFF)).sets).toHaveLength(
+      6,
+    );
+    await s.assessments.updateSettings(
+      second.id,
+      {
+        passingPercentage: 60,
+        timeLimitMinutes: 20,
+        proctoring: { copyPaste: false, tabChange: true, maxViolations: 2 },
+      },
+      STAFF,
+    );
+    await s.assessments.publish(second.id, { mode: 'now' }, STAFF);
+
+    // Priya has results in the other module. Nothing counts here.
+    await s.attempts.start(second.id, PRIYA);
+    await s.attempts.start(second.id, ARJUN);
+    const list = await s.reports.submissions(second.id, STAFF);
+    const setOf = (studentId: number) =>
+      list.submissions.find((x) => x.studentId === studentId)!.set!.levelCode;
+    expect([setOf(PRIYA), setOf(ARJUN)]).toEqual(['C', 'C']);
+
+    // And the rest of a student's way through it reads no other chapter:
+    // the card, the submit, the result and the grade this module gives.
+    expect(await s.attempts.state(BARE_MODULE, PRIYA)).toMatchObject({
+      assessmentId: second.id,
+      state: 'in_progress',
+    });
+    expect(await s.attempts.submit(second.id, [], PRIYA)).toMatchObject({
+      score: 0,
+      totalQuestions: 5,
+    });
+    expect((await s.attempts.result(second.id, PRIYA)).questions).toHaveLength(
+      5,
+    );
+    // The module's grade is this assessment alone: nothing else is in it.
+    expect(await s.reports.studentGrade(BARE_MODULE, PRIYA)).toMatchObject({
+      grade: 0,
+      sources: ['On its own, again'],
+    });
+    const grades = await s.reports.moduleGrades(BARE_MODULE, STAFF);
+    expect(grades.students.find((x) => x.studentId === PRIYA)!.noResults).toBe(
+      false,
+    );
   });
 });
 
@@ -1251,223 +1344,6 @@ describe('the earlier flow, beside the wizard', () => {
     expect(
       await codeOf(s.access.staffCaller({ user: superAdmin, query: {} })),
     ).toBe('ORG_CONTEXT_REQUIRED');
-  });
-});
-
-describe('the earlier submit that a model marks', () => {
-  // Its reads and the call to the model now come before its transaction,
-  // and everything it stores goes through that transaction.
-  let earlierId: number;
-  let questions: Array<{ id: number; right: number; wrong: number }>;
-
-  const answersFor = (studentPicksRight: boolean[]) =>
-    questions.map((q, i) => ({
-      id: q.id,
-      question: `wug ${q.id}?`,
-      selectedAnswerByStudent: { id: studentPicksRight[i] ? q.right : q.wrong },
-    }));
-  const reply = () =>
-    JSON.stringify({
-      summary: 'lorp',
-      recommendations: 'blint',
-      evaluations: questions.map((q) => ({
-        id: q.id,
-        question: `wug ${q.id}?`,
-        options: [
-          { id: q.right, questionId: q.id, optionText: 'a', optionNumber: 1 },
-          { id: q.wrong, questionId: q.id, optionText: 'b', optionNumber: 2 },
-        ],
-        selectedAnswerByStudent: {
-          id: q.right,
-          questionId: q.id,
-          optionText: 'a',
-          optionNumber: 1,
-        },
-        // The model says correct for everything; the server decides.
-        status: 'correct',
-        explanation: 'because',
-      })),
-    });
-  const stored = async (studentId: number) => ({
-    answers: await engine.db
-      .select()
-      .from(questionStudentAnswerRelation)
-      .where(eq(questionStudentAnswerRelation.studentId, studentId)),
-    evaluations: await engine.db
-      .select()
-      .from(questionEvaluation)
-      .where(eq(questionEvaluation.studentId, studentId)),
-    usage: await engine.db
-      .select()
-      .from(llmUsage)
-      .where(eq(llmUsage.aiAssessmentId, earlierId)),
-    attempt: (
-      await engine.db
-        .select()
-        .from(studentAssessment)
-        .where(
-          and(
-            eq(studentAssessment.studentId, studentId),
-            eq(studentAssessment.aiAssessmentId, earlierId),
-          ),
-        )
-    )[0],
-  });
-
-  beforeAll(async () => {
-    const [earlier] = await engine.db
-      .insert(aiAssessment)
-      .values({
-        bootcampId: BOOTCAMP,
-        chapterId: CHAPTER.QUIZ,
-        moduleId: MODULE,
-        title: 'Marked by a model',
-        objective: 'wug',
-        totalNumberOfQuestions: 2,
-        totalQuestionsWithBuffer: 4,
-        status: 'published',
-        startDatetime: inDays(-1),
-      } as never)
-      .returning();
-    earlierId = earlier.id;
-
-    questions = [];
-    for (const text of ['one', 'two']) {
-      const [question] = await engine.db
-        .insert(questionsByLLM)
-        .values({ aiAssessmentId: earlierId, question: text })
-        .returning();
-      const [right, wrong] = await engine.db
-        .insert(mcqQuestionOptions)
-        .values([
-          { questionId: question.id, optionText: 'a', optionNumber: 1 },
-          { questionId: question.id, optionText: 'b', optionNumber: 2 },
-        ] as never)
-        .returning();
-      await engine.db.insert(correctAnswers).values({
-        questionId: question.id,
-        correctOptionId: right.id,
-      } as never);
-      questions.push({ id: question.id, right: right.id, wrong: wrong.id });
-    }
-    await engine.db.insert(studentAssessment).values([
-      { studentId: PRIYA, aiAssessmentId: earlierId, status: 0 },
-      { studentId: ARJUN, aiAssessmentId: earlierId, status: 0 },
-    ] as never);
-  });
-
-  it('stores a generated question with the assessment it was written for', async () => {
-    // The table requires the assessment. The description of the table had
-    // lost that column, so this insert left it out and was refused.
-    const result = await s.earlierQuestions.create(
-      {
-        questions: [
-          {
-            topic: 'Wug',
-            difficulty: 'easy',
-            question: 'lorp?',
-            language: 'en',
-            options: { '1': 'a', '2': 'b' },
-            correctOption: 2,
-          },
-        ],
-      } as never,
-      earlierId,
-    );
-
-    const [stored] = (
-      result as { data: { insertedQuestions: Array<{ id: number }> } }
-    ).data.insertedQuestions;
-    const [row] = await engine.db
-      .select()
-      .from(questionsByLLM)
-      .where(eq(questionsByLLM.id, stored.id));
-    expect(row).toMatchObject({ aiAssessmentId: earlierId, question: 'lorp?' });
-    const [answer] = await engine.db
-      .select()
-      .from(correctAnswers)
-      .where(eq(correctAnswers.questionId, stored.id));
-    const options = await engine.db
-      .select()
-      .from(mcqQuestionOptions)
-      .where(eq(mcqQuestionOptions.questionId, stored.id));
-    expect(options).toHaveLength(2);
-    expect(
-      options.find((o) => o.id === answer.correctOptionId)!.optionNumber,
-    ).toBe(2);
-  });
-
-  it('stores the answers, the level, the usage and the evaluations together', async () => {
-    s.model.reply = reply();
-
-    const result = await s.earlierStudents.submitLlmAssessment(PRIYA, {
-      aiAssessmentId: earlierId,
-      answers: answersFor([true, false]),
-    });
-
-    expect(result).toMatchObject({
-      totalQuestions: 2,
-      score: 1,
-      parseError: null,
-    });
-    // Marked by the server: one right, one wrong, whatever the model said.
-    expect(
-      result.evaluation.evaluations.map((e: { status: string }) => e.status),
-    ).toEqual(['correct', 'incorrect']);
-    const after = await stored(PRIYA);
-    expect(after.answers).toHaveLength(2);
-    expect(after.evaluations).toHaveLength(2);
-    expect(after.usage).toHaveLength(1);
-    expect(after.attempt.status).toBe(1);
-  });
-
-  it('stores nothing at all when the model does not answer', async () => {
-    s.model.reply = '';
-
-    await expect(
-      s.earlierStudents.submitLlmAssessment(ARJUN, {
-        aiAssessmentId: earlierId,
-        answers: answersFor([true, true]),
-      }),
-    ).rejects.toThrow('the model did not answer');
-
-    const after = await stored(ARJUN);
-    expect(after.answers).toHaveLength(0);
-    expect(after.evaluations).toHaveLength(0);
-    expect(after.attempt.status).toBe(0);
-  });
-
-  it('stores nothing at all when what the model said cannot be kept', async () => {
-    // Not an evaluation: saving it fails, inside the transaction, and the
-    // answers written a moment before go with it.
-    s.model.reply = 'I would rather not.';
-
-    await expect(
-      s.earlierStudents.submitLlmAssessment(ARJUN, {
-        aiAssessmentId: earlierId,
-        answers: answersFor([true, true]),
-      }),
-    ).rejects.toThrow();
-
-    const after = await stored(ARJUN);
-    expect(after.answers).toHaveLength(0);
-    expect(after.attempt.status).toBe(0);
-    // Only the first student's call is recorded as usage.
-    expect(after.usage).toHaveLength(1);
-  });
-
-  it('is not served for an assessment the wizard made', async () => {
-    s.model.reply = reply();
-    const before = s.model.calls;
-
-    await expect(
-      s.earlierStudents.submitLlmAssessment(PRIYA, {
-        aiAssessmentId: baselineId,
-        answers: answersFor([true, true]),
-      }),
-    ).rejects.toThrow('Assessment is not yet available');
-    // Refused before the model is asked anything.
-    expect(s.model.calls).toBe(before);
   });
 });
 

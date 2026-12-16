@@ -234,13 +234,39 @@ describe('creating an assessment', () => {
     expect(log.inserts).toHaveLength(0);
   });
 
-  it('refuses a module with nothing graded in it', async () => {
-    const { service, log } = build({ chapters: [ADAPTIVE_CHAPTER] });
+  it('creates one in a module that has no other chapter', async () => {
+    // It used to need a quiz, coding or assessment chapter beside it.
+    const { service, log } = build({
+      chapters: [ADAPTIVE_CHAPTER],
+      answers: [[]],
+    });
 
-    expect(await codeOf(service.create(NEW, CALLER))).toBe(
-      'MODULE_NOT_ELIGIBLE',
-    );
-    expect(log.inserts).toHaveLength(0);
+    await service.create(NEW, CALLER);
+
+    expect(written(log.inserts, aiAssessment)[0]).toMatchObject({
+      moduleId: 896,
+      chapterId: 6702,
+      isBaseline: true,
+    });
+  });
+});
+
+describe('asking whether a module can have one', () => {
+  it('says yes whatever chapters it has, and whether it would be the Baseline', async () => {
+    const alone = build({ chapters: [ADAPTIVE_CHAPTER], answers: [[]] });
+    const second = build({ answers: [[{ id: 3 }]] });
+
+    expect(await alone.service.eligibility(896, CALLER)).toEqual({
+      moduleId: 896,
+      moduleName: 'JavaScript Fundamentals',
+      eligible: true,
+      requirements: [],
+      wouldBeBaseline: true,
+    });
+    expect(await second.service.eligibility(896, CALLER)).toMatchObject({
+      eligible: true,
+      wouldBeBaseline: false,
+    });
   });
 });
 
@@ -388,17 +414,17 @@ describe('saving the table and the level signal', () => {
     ).toBe('LEVEL_SIGNAL_INVALID');
   });
 
-  it('needs a level signal, except for a Baseline, whose one set goes to everyone', async () => {
-    const leveled = build();
-    expect(
-      await codeOf(
-        leveled.service.saveBlueprint(15, { distribution: TABLE }, CALLER),
-      ),
-    ).toBe('LEVEL_SIGNAL_INVALID');
+  it('saves a table with no level signal: no other chapter has to count', async () => {
+    // A six-set assessment used to need a graded chapter of its module to
+    // tell students apart by. With none chosen, every student gets Set C.
+    for (const isBaseline of [false, true]) {
+      const { service, stored } = build({ assessment: { isBaseline } });
 
-    const baseline = build({ assessment: { isBaseline: true } });
-    await baseline.service.saveBlueprint(15, { distribution: TABLE }, CALLER);
-    expect(baseline.stored()[0].levelSignal).toBeNull();
+      await service.saveBlueprint(15, { distribution: TABLE }, CALLER);
+
+      expect(stored()[0].levelSignal).toBeNull();
+      expect(stored()[0].questionDistribution).toHaveLength(2);
+    }
   });
 
   it('marks built sets stale when the table changes', async () => {

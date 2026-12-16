@@ -191,14 +191,9 @@ describe('AiAssessmentService.submitAndScore', () => {
       }),
     };
 
-    const service = new AiAssessmentService(
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      {} as never,
-      { transaction: (fn: (t: typeof tx) => unknown) => fn(tx) } as never,
-    );
+    const service = new AiAssessmentService({
+      transaction: (fn: (t: typeof tx) => unknown) => fn(tx),
+    } as never);
     const level = jest
       .spyOn(service as never, 'calculateStudentLevel')
       .mockImplementation((() =>

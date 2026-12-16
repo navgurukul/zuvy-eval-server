@@ -477,6 +477,11 @@ describe('the level signal', () => {
     ).toEqual([]);
   });
 
+  it('finds nothing wrong with no chapters at all: none has to count', () => {
+    // Every student then gets Set C, as one with no results always did.
+    expect(levelSignalProblems([])).toEqual([]);
+  });
+
   it('says what is wrong when they do not', () => {
     expect(
       levelSignalProblems([
@@ -484,9 +489,6 @@ describe('the level signal', () => {
         { chapterId: 12, weightage: 30 },
       ]),
     ).toEqual(['Weightage must add up to 100%. It adds up to 80%.']);
-    expect(levelSignalProblems([])).toEqual([
-      'Choose at least one chapter to count toward the level.',
-    ]);
     expect(
       levelSignalProblems([
         { chapterId: 11, weightage: 60 },

@@ -13,6 +13,7 @@ import {
 } from 'src/db/schema/zuvy-readonly.schema';
 import { studentAnswers } from 'src/db/schema/studentAnswer';
 import { studentLevelRelation } from 'src/db/schema/studentLevel';
+import { zuvyQuestions } from 'src/questions/schema/zuvy-questions.schema';
 import {
   ARJUN,
   BOOTCAMP,
@@ -329,6 +330,48 @@ describe('students take it', () => {
     expect(await s.attempts.state(MODULE, PRIYA)).toMatchObject({
       state: 'completed',
     });
+  });
+
+  it('explains a question of her set right after she submits, once per question', async () => {
+    const asked = (await s.attempts.result(baselineId, PRIYA)).questions[0]
+      .questionId;
+    const [stored] = await engine.db
+      .select({
+        correctOption: zuvyQuestions.correctOption,
+        options: zuvyQuestions.options,
+      })
+      .from(zuvyQuestions)
+      .where(eq(zuvyQuestions.id, asked));
+    const rightText = (stored.options as Record<string, string>)[
+      String(stored.correctOption)
+    ];
+    s.model.reply = JSON.stringify({
+      statedCorrectOption: stored.correctOption,
+      explanation: 'Because wug.',
+    });
+    const callsBefore = s.model.calls;
+
+    // The baseline is still open to the class; she has submitted.
+    const first = await s.attempts.explanation(baselineId, asked, PRIYA);
+    expect(first).toEqual({
+      questionId: asked,
+      explanation: `Correct option: ${stored.correctOption} - ${rightText}\n\nBecause wug.`,
+      cached: false,
+    });
+    // Kept: the second ask is read back, and the model was asked once.
+    expect(await s.attempts.explanation(baselineId, asked, PRIYA)).toEqual({
+      ...first,
+      cached: true,
+    });
+    expect(s.model.calls - callsBefore).toBe(1);
+
+    expect(
+      await codeOf(s.attempts.explanation(baselineId, 999999, PRIYA)),
+    ).toBe('QUESTION_NOT_IN_SET');
+    // Arjun has not started yet: there is no attempt to explain.
+    expect(await codeOf(s.attempts.explanation(baselineId, asked, ARJUN))).toBe(
+      'ATTEMPT_NOT_SUBMITTED',
+    );
   });
 
   it('submits an attempt by itself at the third violation', async () => {

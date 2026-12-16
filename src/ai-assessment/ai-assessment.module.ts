@@ -23,5 +23,7 @@ import { QuestionExplanationService } from './question-explanation.service';
     AiAssessmentMappingService,
     QuestionExplanationService,
   ],
+  // The redesign's students are given the same explanations, from one cache.
+  exports: [QuestionExplanationService],
 })
 export class AiAssessmentModule {}

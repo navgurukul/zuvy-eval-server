@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AiAssessmentModule } from 'src/ai-assessment/ai-assessment.module';
 import { AuthModule } from 'src/auth/auth.module';
 import { DbModule } from 'src/db/db.module';
 import { AdaptiveAccessService } from './adaptive-access.service';
@@ -18,7 +19,9 @@ import { ReportsService } from './reports.service';
  * the new one replaces it.
  */
 @Module({
-  imports: [AuthModule, DbModule],
+  // AiAssessmentModule for its question explanations, shared with the
+  // earlier flow so a question is explained, and paid for, once.
+  imports: [AuthModule, DbModule, AiAssessmentModule],
   controllers: [AdaptiveAssessmentController, AdaptiveStudentController],
   providers: [
     AdaptiveAccessService,

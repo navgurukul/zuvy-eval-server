@@ -122,4 +122,21 @@ export class AdaptiveStudentController {
   result(@Param('id') id: string, @Req() req) {
     return this.attempts.result(idParam(id, 'id'), userIdOf(req));
   }
+
+  @Get('assessments/:id/questions/:questionId/explanation')
+  @ApiOperation({
+    summary:
+      "Why a question's correct option is right: after submitting, for a question of the student's own set. Written once per question and kept.",
+  })
+  explanation(
+    @Param('id') id: string,
+    @Param('questionId') questionId: string,
+    @Req() req,
+  ) {
+    return this.attempts.explanation(
+      idParam(id, 'id'),
+      idParam(questionId, 'questionId'),
+      userIdOf(req),
+    );
+  }
 }

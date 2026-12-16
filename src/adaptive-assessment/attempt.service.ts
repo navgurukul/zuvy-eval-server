@@ -3,6 +3,7 @@ import { and, asc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.question-set.schema';
 import { aiAssessmentQuestions } from 'src/ai-assessment/ai-assessment.questions.schema';
+import { QuestionExplanationService } from 'src/ai-assessment/question-explanation.service';
 import { orderForStudent } from 'src/ai-assessment/student-question-order.util';
 import { scoreSubmission } from 'src/ai-assessment/submit-score.util';
 import { DRIZZLE_DB } from 'src/db/constant';
@@ -63,6 +64,7 @@ export class AttemptService {
   constructor(
     @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
     private readonly moduleContent: ModuleContentService,
+    private readonly explanations: QuestionExplanationService,
   ) {}
 
   // ─── What the student sees ───────────────────────────────────────────
@@ -816,6 +818,52 @@ export class AttemptService {
         },
       ),
     };
+  }
+
+  /**
+   * Why a question's correct option is right, for a question of the
+   * student's own set: the explanation the earlier flow gives, kept once per
+   * question.
+   *
+   * Given as soon as the student has submitted, even while the assessment is
+   * still open and the result holds back which answers were right. That was
+   * the product owner's choice on 16 December 2026.
+   */
+  async explanation(
+    assessmentId: number,
+    questionId: number,
+    studentId: number,
+  ) {
+    const assessment = await this.assessment(assessmentId);
+    const attempt = await this.closeIfTimeUp(
+      assessment,
+      await this.attemptOf(assessmentId, studentId),
+    );
+    if (attempt?.status !== 1) {
+      throw fail(
+        409,
+        'ATTEMPT_NOT_SUBMITTED',
+        'Explanations are available after you submit.',
+      );
+    }
+    const [inSet] = await this.db
+      .select({ id: aiAssessmentQuestions.id })
+      .from(aiAssessmentQuestions)
+      .where(
+        and(
+          eq(aiAssessmentQuestions.questionSetId, attempt.questionSetId!),
+          eq(aiAssessmentQuestions.questionId, questionId),
+        ),
+      )
+      .limit(1);
+    if (!inSet) {
+      throw fail(
+        400,
+        'QUESTION_NOT_IN_SET',
+        'That question is not part of your assessment.',
+      );
+    }
+    return this.explanations.explanationFor(questionId);
   }
 
   // ─── Shared ──────────────────────────────────────────────────────────

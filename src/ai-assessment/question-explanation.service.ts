@@ -33,6 +33,13 @@ type ExplanationFailure =
   | 'option_mismatch'
   | 'empty_after_strip';
 
+/** What every explanation route returns. */
+export type Explanation = {
+  questionId: number;
+  explanation: string;
+  cached: boolean;
+};
+
 /** How long to stop calling the LLM after the provider fails. */
 const PROVIDER_BACKOFF_MS = 60_000;
 
@@ -54,6 +61,8 @@ export class QuestionExplanationService {
    */
   private providerBackoffUntil = 0;
   private readonly contentFailures = new Map<number, number>();
+  /** The ask under way for each question, while it is under way. */
+  private readonly asking = new Map<number, Promise<Explanation>>();
 
   constructor(
     private readonly llmService: LlmService,
@@ -121,7 +130,7 @@ export class QuestionExplanationService {
     studentId: number,
     assessmentId: number,
     questionId: number,
-  ): Promise<{ questionId: number; explanation: string; cached: boolean }> {
+  ): Promise<Explanation> {
     if (studentId == null || Number.isNaN(Number(studentId))) {
       throw new UnauthorizedException();
     }
@@ -131,7 +140,32 @@ export class QuestionExplanationService {
       assessmentId,
       questionId,
     );
+    return this.explanationFor(questionId);
+  }
 
+  /**
+   * A question's explanation: the one kept, or one written now and kept.
+   *
+   * It only explains. Whoever calls it decides first who may see it: the
+   * earlier flow's route above, and the redesign's attempt service.
+   *
+   * Students who ask about the same question at the same moment - a class
+   * submitting together at the deadline - share one ask instead of each
+   * paying for a model call before the first answer is kept.
+   */
+  explanationFor(questionId: number): Promise<Explanation> {
+    // shortcut: shared within one process only; move it to a lock in the
+    // database if the server ever runs as several instances.
+    const asking = this.asking.get(questionId);
+    if (asking) return asking;
+    const ask = this.keptOrWritten(questionId).finally(() =>
+      this.asking.delete(questionId),
+    );
+    this.asking.set(questionId, ask);
+    return ask;
+  }
+
+  private async keptOrWritten(questionId: number): Promise<Explanation> {
     const [cached] = await this.db
       .select({
         explanation: zuvyQuestionExplanations.explanation,
@@ -359,7 +393,7 @@ export class QuestionExplanationService {
     correctOptionText: string | undefined,
     reason: ExplanationFailure,
     detail?: string,
-  ): { questionId: number; explanation: string; cached: boolean } {
+  ): Explanation {
     this.logDegraded(questionId, reason, detail);
     return {
       questionId,

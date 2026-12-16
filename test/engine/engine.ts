@@ -13,6 +13,7 @@ import { PoolService } from 'src/adaptive-assessment/pool.service';
 import { ReportsService } from 'src/adaptive-assessment/reports.service';
 import { AiAssessmentCrudService } from 'src/ai-assessment/ai-assessment.crud.service';
 import { AiAssessmentService } from 'src/ai-assessment/ai-assessment.service';
+import { QuestionExplanationService } from 'src/ai-assessment/question-explanation.service';
 import { DB_SCHEMA_NAME } from 'src/db/schemaName';
 import * as zuvy from 'src/db/schema/zuvy-readonly.schema';
 import { GenerationRequestsService } from 'src/questions/generation-requests.service';
@@ -440,7 +441,18 @@ export function servicesOn(db: NodePgDatabase) {
   const moduleContent = new ModuleContentService(db);
   const access = new AdaptiveAccessService(db, moduleContent);
   const pool = new PoolService(db);
-  const attempts = new AttemptService(db, moduleContent);
+  // The model is a stand-in that answers with whatever a test puts here.
+  const model = { reply: '', calls: 0 };
+  const explanations = new QuestionExplanationService(
+    {
+      generateCompletion: async () => {
+        model.calls += 1;
+        return { text: model.reply, provider: 'stand-in', latencyMs: 1 };
+      },
+    } as never,
+    db,
+  );
+  const attempts = new AttemptService(db, moduleContent, explanations);
   const assessments = new AdaptiveAssessmentService(
     db,
     access,
@@ -490,6 +502,7 @@ export function servicesOn(db: NodePgDatabase) {
     queued,
     earlierStaff,
     earlierStudents,
+    model,
   };
 }
 

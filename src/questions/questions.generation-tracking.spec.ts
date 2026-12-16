@@ -5,6 +5,7 @@ import { AdaptiveAssessmentModule } from 'src/adaptive-assessment/adaptive-asses
 import { AdaptiveError, fail } from 'src/adaptive-assessment/errors';
 import { fakeDb, written } from 'src/adaptive-assessment/testing/fake-db';
 import { DRIZZLE_DB } from 'src/db/constant';
+import { VECTOR_STORE } from 'src/vector/constants';
 import { DbModule } from 'src/db/db.module';
 import { NotificationzModule } from 'src/notificationz/notificationz.module';
 import { GenerateQuestionsDto } from './dto/generate-questions.dto';
@@ -507,6 +508,10 @@ describe('the pieces as Nest puts them together', () => {
       ],
     })
       .overrideProvider(DRIZZLE_DB)
+      .useValue({})
+      // The adaptive module reaches the search index through the question
+      // explanations; the real client calls its server as soon as it is made.
+      .overrideProvider(VECTOR_STORE)
       .useValue({})
       .compile();
 

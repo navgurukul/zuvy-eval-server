@@ -4,6 +4,7 @@ import { Test } from '@nestjs/testing';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
 import { StaffGuard } from 'src/auth/staff.guard';
 import { DRIZZLE_DB } from 'src/db/constant';
+import { VECTOR_STORE } from 'src/vector/constants';
 import { AdaptiveAssessmentController } from './adaptive-assessment.controller';
 import { AdaptiveAssessmentModule } from './adaptive-assessment.module';
 import { AdaptiveStudentController } from './adaptive-student.controller';
@@ -41,6 +42,10 @@ describe('the adaptive assessment module', () => {
       ],
     })
       .overrideProvider(DRIZZLE_DB)
+      .useValue({})
+      // Reached through the explanations it shares with the earlier flow;
+      // the real one is a client that calls its server as soon as it is made.
+      .overrideProvider(VECTOR_STORE)
       .useValue({})
       .compile();
 
@@ -90,6 +95,7 @@ describe('the adaptive assessment module', () => {
         'POST /adaptive-assessment/student/assessments/:id/violations',
         'POST /adaptive-assessment/student/assessments/:id/submit',
         'GET /adaptive-assessment/student/assessments/:id/result',
+        'GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation',
       ].sort(),
     );
   });

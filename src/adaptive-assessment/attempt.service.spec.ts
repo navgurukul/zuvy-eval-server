@@ -127,9 +127,24 @@ function build(
     ),
     resultsFor: jest.fn(() => Promise.resolve(opts.results ?? new Map())),
   };
-  const service = new AttemptService(db as never, moduleContent as never);
+  // Stands in for the explanation service: its answer names the question
+  // it was asked about, so a test can see which one reached it.
+  const explanations = {
+    explanationFor: jest.fn((questionId: number) =>
+      Promise.resolve({
+        questionId,
+        explanation: `why ${questionId}`,
+        cached: false,
+      }),
+    ),
+  };
+  const service = new AttemptService(
+    db as never,
+    moduleContent as never,
+    explanations as never,
+  );
   const attemptWrites = () => written(log.updates, studentAssessment);
-  return { service, log, moduleContent, attemptWrites };
+  return { service, log, moduleContent, attemptWrites, explanations };
 }
 
 const codeOf = (promise: Promise<unknown>) =>
@@ -800,5 +815,61 @@ describe('the result', () => {
       selectedOption: null,
       isCorrect: false,
     });
+  });
+});
+
+describe('explaining a question', () => {
+  it("explains a question of the student's own set once they have submitted", async () => {
+    const { service, log } = build([[LIVE], [SUBMITTED], [{ id: 7 }]]);
+
+    expect(await service.explanation(15, 100, STUDENT)).toEqual({
+      questionId: 100,
+      explanation: 'why 100',
+      cached: false,
+    });
+    // Looked for in the set this student was given, and nowhere else.
+    expect(valuesIn(log.conditions[2])).toEqual([64, 100]);
+  });
+
+  it('is given right after submitting, while the rest of the class can still take it', async () => {
+    // Decided on 16 December 2026: unlike the answer key on the result, an
+    // explanation does not wait for the assessment to end.
+    const { service } = build([[LIVE], [SUBMITTED], [{ id: 7 }]]);
+
+    expect(new Date(LIVE.endDatetime as string).getTime()).toBeGreaterThan(
+      Date.now(),
+    );
+    expect((await service.explanation(15, 100, STUDENT)).explanation).toBe(
+      'why 100',
+    );
+  });
+
+  it('is not given before the student submits, nor to one who never started', async () => {
+    for (const attempt of [[RUNNING], []]) {
+      const { service, explanations } = build([[LIVE], attempt]);
+
+      expect(await codeOf(service.explanation(15, 100, STUDENT))).toBe(
+        'ATTEMPT_NOT_SUBMITTED',
+      );
+      expect(explanations.explanationFor).not.toHaveBeenCalled();
+    }
+  });
+
+  it("is refused for a question that is not in the student's set", async () => {
+    const { service, explanations } = build([[LIVE], [SUBMITTED], []]);
+
+    expect(await codeOf(service.explanation(15, 999, STUDENT))).toBe(
+      'QUESTION_NOT_IN_SET',
+    );
+    expect(explanations.explanationFor).not.toHaveBeenCalled();
+  });
+
+  it('is not found for an assessment that is deleted or the earlier flow made', async () => {
+    const { service, log } = build([[]]);
+
+    expect(await codeOf(service.explanation(15, 100, STUDENT))).toBe(
+      'ASSESSMENT_NOT_FOUND',
+    );
+    expect(textOf(log.conditions[0])).toContain('"wizard_step" is not null');
   });
 });

@@ -68,6 +68,8 @@ These were settled after the tickets were written. The tickets below have been c
 | 27 | An assessment is locked for editing by reading its own table alone (`SELECT … FOR UPDATE`), then its bootcamp. Postgres refuses `FOR UPDATE OF` a schema-qualified table and a plain `FOR UPDATE` across an outer join. | BE-05, BE-09, BE-11, BE-13, BE-14 |
 | 28 | **The database is reached over a connection pool** (`src/db/drizzle.provider.ts`), so each transaction has a connection of its own and the locks the code takes make overlapping requests wait their turn. `DB_POOL_MAX` sets the most connections one server holds (default 10). Inside a transaction, code reads and writes through the transaction's handle only; a test fails if a transaction uses `this.db`. The earlier submit, the earlier model-marked submit and the earlier mapping were changed to keep to that. See D18. | All |
 | 29 | **The services are tested against a real Postgres**: `npm run test:engine`. By default the engine is PGlite, Postgres running inside the test process, which connects to nothing. With `ENGINE_TEST_DATABASE_URL` set to an empty, throwaway database the same tests run over a four-connection pool and the tests of overlapping requests run too. A database that already holds the app's schema is refused. | All |
+| 30 | **An adaptive assessment needs no other chapter** (product owner, 10 December 2026). The design's page 1 asked for a Quiz, Coding Problem or Assessment chapter in the module before one could be created; that requirement is gone, and any module can have one. Counting graded chapters toward a student's level is optional for every assessment: with none counted, **every student gets Set C**, already the rule for a student with no results. All six sets are still built. The eligibility route stays for `wouldBeBaseline`, and always answers `eligible: true` with no requirements. `MODULE_NOT_ELIGIBLE` is no longer returned. | BE-04, BE-05, BE-08, BE-09, BE-11, BE-27 |
+| 31 | **Explanations in the redesign** (product owner, 16 December 2026). `GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation` returns `{ questionId, explanation, cached }`, the earlier route's shape, for a question of the student's own set, **as soon as the student has submitted**, even while the assessment is open. The result's `correctOption` still waits for the end; the explanation names the correct option at once, by that choice. Both routes share one explanation service and cache, so a question is explained, and paid for, once, and students asking about the same question at the same moment share one model call. | BE-32 |
 
 ---
 
@@ -379,6 +381,8 @@ A read-only service over the shared database. It never writes to a Zuvy table. T
 
 **Today:** nothing. An assessment can be created in any module.
 
+> **Changed by decision 30 (10 December 2026):** the requirement below was removed. An assessment can be created in any module. The route stays and always answers `"eligible": true` with `"requirements": []`; it is still what says `wouldBeBaseline`. The response and the first, second, third and fifth checks under "Done when" describe the rule as first built.
+
 **API:** `GET /adaptive-assessment/modules/:moduleId/eligibility`
 
 ```json
@@ -543,7 +547,7 @@ A read-only service over the shared database. It never writes to a Zuvy table. T
 **Build**
 
 - A route listing the module's graded chapters, latest first, with the latest three selected and weighted 50 / 30 / 20 (two chapters: 60 / 40; one: 100).
-- Validation when saved (in BE-09): at least one chapter, each a graded chapter of this module, each weight a whole number from 1 to 100, total exactly 100, no chapter twice.
+- Validation when saved (in BE-09): no chapter at all (decision 30: every student then gets Set C), or chapters that are each a graded chapter of this module, each with a weight that is a whole number from 1 to 100, total exactly 100, no chapter twice.
 - A Baseline needs no level signal: with one set there is nothing to choose between.
 
 **API:** `GET /adaptive-assessment/modules/:moduleId/graded-chapters`
@@ -1413,11 +1417,12 @@ Returns `{ "assessmentId": null }` when the module has no assessment for student
 - Answers with the question text, options, chosen option, correct option and whether it was right, in the order the student saw them.
 - Nothing before the student has submitted. Explanations too.
 
-**API:** `GET /adaptive-assessment/student/assessments/:id/result`
+**API:** `GET /adaptive-assessment/student/assessments/:id/result`, and `GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation` for one question's explanation (decision 31).
 
 **Done when**
 
 - [ ] Before submit: `ATTEMPT_NOT_SUBMITTED`, and explanations are refused.
+- [ ] After submit, an explanation is given for a question of the student's set and refused with `QUESTION_NOT_IN_SET` for any other.
 - [ ] After submit the order matches the attempt.
 - [ ] A student cannot read another student's result.
 
@@ -1817,6 +1822,7 @@ Read-only. Names from Zuvy's `drizzle/schema.ts`.
 | `POST /adaptive-assessment/student/assessments/:id/violations` | BE-30 |
 | `POST /adaptive-assessment/student/assessments/:id/submit` | BE-31 |
 | `GET /adaptive-assessment/student/assessments/:id/result` | BE-32 |
+| `GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation` | BE-32, decision 31 |
 | `GET /adaptive-assessment/student/modules/:moduleId/grade` | BE-34 |
 
 ### C.4 The assessment object
@@ -1860,7 +1866,7 @@ Returned by `GET /adaptive-assessment/assessments/:id`.
 | `ORG_CONTEXT_REQUIRED` | 400 | A super admin sent no org |
 | `ORG_NOT_FOUND` | 404 | The org does not exist |
 | `ORG_MISMATCH` | 403 | The module or assessment is in another org |
-| `MODULE_NOT_ELIGIBLE` | 409 | BE-04 |
+| `MODULE_NOT_ELIGIBLE` | 409 | BE-04. No longer returned (decision 30) |
 | `ASSESSMENT_NOT_FOUND` | 404 | Missing or deleted |
 | `ASSESSMENT_LIVE_LOCKED` | 409 | An edit after it went live |
 | `DISTRIBUTION_TOTAL_MISMATCH` | 409 | The table does not add up to the questions per set |
@@ -1876,7 +1882,7 @@ Returned by `GET /adaptive-assessment/assessments/:id`.
 | `NOT_ENROLLED` | 403 | The student is not in the bootcamp |
 | `ASSESSMENT_NOT_OPEN`, `ASSESSMENT_ENDED` | 409 | Start outside the window |
 | `ATTEMPT_NOT_FOUND`, `ATTEMPT_NOT_SUBMITTED`, `ATTEMPT_ALREADY_SUBMITTED`, `ATTEMPT_TIME_UP` | 404 / 409 | BE-27 to BE-32 |
-| `QUESTION_NOT_IN_SET` | 400 | BE-28 |
+| `QUESTION_NOT_IN_SET` | 400 | BE-28; the explanation, BE-32 |
 | `VALIDATION_FAILED` | 400 | A body or path value is wrong; `details.fields` names each |
 | `NOT_SIGNED_IN` | 401 | The token carries no user id |
 | `STAFF_ONLY` | 403 | A student called a staff route |
@@ -1886,7 +1892,7 @@ Returned by `GET /adaptive-assessment/assessments/:id`.
 | `TOPIC_NOT_FOUND`, `TOPIC_REPEATED` | 400 | A topic id is not in the org's list, is listed twice, or two topics share a name |
 | `DISTRIBUTION_MISSING` | 409 | Build before any table was saved |
 | `POOL_MIX_MISMATCH` | 409 | A built set did not match the table; nothing is stored |
-| `LEVEL_SIGNAL_INVALID` | 409 | From the build, when the saved level signal is missing or wrong (400 when saving) |
+| `LEVEL_SIGNAL_INVALID` | 409 | From the build, when the saved level signal is wrong (400 when saving). A missing one is allowed (decision 30) |
 | `SETTINGS_INVALID` | 400 | Proctoring is on with no violation limit |
 | `SCHEDULE_START_REQUIRED`, `SCHEDULE_END_INVALID` | 400 | BE-14 |
 | `NOT_SCHEDULED` | 409 | Change schedule on an assessment that is not scheduled |

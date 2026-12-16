@@ -5,9 +5,21 @@
 | **For** | Frontend developers building the redesigned Adaptive Assessment screens |
 | **Backend** | `zuvy-eval-server`, branch `dev` |
 | **Design** | *Adaptive Assessment Workflow Redesign.pdf*, 28 pages. "p3" below means page 3 of it. |
-| **Updated** | 4 December 2026 |
+| **Updated** | 16 December 2026 |
 
 Every response in this guide is a real response from the server. They were captured by running the whole flow with the design's own example: the module "JavaScript Fundamentals", the assessment "JS Functions & Async — Adaptive Check", three topics, and a shortage of 28 questions. Long lists are cut short and say how many items were left out.
+
+## What changed on 16 December 2026
+
+If you read the version of 4 December, these are the differences:
+
+| Change | Section |
+|---|---|
+| **New route:** `GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation`, why a question's correct option is right. Given right after the student submits | 7.6 |
+| **An adaptive assessment needs no other chapter.** Any module can have one. `eligibility` always answers `eligible: true` with no requirements, and `MODULE_NOT_ELIGIBLE` is no longer returned. The p1 screen is never reached | 3.2 |
+| **The level signal is optional** for every assessment. With no chapter counted, every student gets Set C | 3.4 |
+
+The explanation sample in 7.6 shows the response as the server builds it; the part after the first line is written by the AI and is shortened here.
 
 ## What changed on 4 December 2026
 
@@ -180,7 +192,7 @@ Polling that route every few seconds while a request is `generating` works as we
 | Page | Route | For |
 |---|---|---|
 | p10 | `GET /adaptive-assessment/modules/:moduleId/assessments` | The module's list |
-| p1, p2 | `GET /adaptive-assessment/modules/:moduleId/eligibility` | Can one be created here; will it be the Baseline |
+| p2 | `GET /adaptive-assessment/modules/:moduleId/eligibility` | Will the new one be the Baseline (any module can have one) |
 | p2 | `POST /adaptive-assessment/assessments` | Step 1: create the draft |
 | p2 | `PATCH /adaptive-assessment/assessments/:id/details` | Step 1: edit the details |
 | all | `GET /adaptive-assessment/assessments/:id` | One assessment, in full |
@@ -240,6 +252,7 @@ Polling that route every few seconds while a request is `generating` works as we
 | p25 | `POST /adaptive-assessment/student/assessments/:id/violations` | A tab switch or copy-paste |
 | p25 | `POST /adaptive-assessment/student/assessments/:id/submit` | "Submit", and the timer reaching zero |
 | p26 | `GET /adaptive-assessment/student/assessments/:id/result` | "View answers" |
+| not in the design | `GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation` | Why a question's correct option is right |
 | p28 | `GET /adaptive-assessment/student/modules/:moduleId/grade` | Module grade |
 
 ---
@@ -355,72 +368,13 @@ Row actions: **Open** goes to the assessment (section 4.1; a draft opens in the 
   "moduleId": 896,
   "moduleName": "JavaScript Fundamentals",
   "eligible": true,
-  "requirements": [
-    {
-      "key": "quiz_or_coding_chapter",
-      "met": true,
-      "chapters": [
-        { "chapterId": 6688, "title": "Closures Quiz", "type": "quiz" },
-        {
-          "chapterId": 6690,
-          "title": "Promises Coding Challenge",
-          "type": "coding_problem"
-        }
-      ]
-    },
-    {
-      "key": "assessment_with_mcq_or_coding",
-      "met": true,
-      "chapters": [
-        {
-          "chapterId": 6701,
-          "title": "Module Assessment",
-          "hasMcq": true,
-          "hasCoding": true,
-          "onlyOpenEnded": false
-        }
-      ]
-    }
-  ],
+  "requirements": [],
   "wouldBeBaseline": true
 }
 ```
 
-- `eligible: true`: open step 1.
+- **Any module can have an adaptive assessment** (since 10 December 2026). It needs no quiz, coding or assessment chapter beside it, so `eligible` is always `true` and `requirements` is always empty. The p1 screen, "You can't create an adaptive assessment in this module yet", is never shown.
 - `wouldBeBaseline: true`: show the Baseline banner on step 1. The first adaptive assessment in a module is its Baseline: **it has one set, which every student takes, and no level signal.** Every later assessment in the module has six sets.
-
-When the module has nothing graded (p1, "You can't create an adaptive assessment in this module yet"):
-
-```json
-{
-  "moduleId": 897,
-  "moduleName": "Writing for Developers",
-  "eligible": false,
-  "requirements": [
-    {
-      "key": "quiz_or_coding_chapter",
-      "met": false,
-      "chapters": []
-    },
-    {
-      "key": "assessment_with_mcq_or_coding",
-      "met": false,
-      "chapters": [
-        {
-          "chapterId": 7001,
-          "title": "Module Assessment",
-          "hasMcq": false,
-          "hasCoding": false,
-          "onlyOpenEnded": true
-        }
-      ]
-    }
-  ],
-  "wouldBeBaseline": true
-}
-```
-
-Either requirement is enough. For `assessment_with_mcq_or_coding`, each chapter says what it holds; `onlyOpenEnded: true` is the case for the line "'Module Assessment' only has open-ended questions, so it doesn't count."
 
 ### 3.3 Step 1: Details (p2)
 
@@ -493,7 +447,7 @@ Keep `id`. Every later call uses it.
 |---|---|---|
 | `VALIDATION_FAILED` | 400 | A field is missing, too long or the wrong type. `details.fields` names each |
 | `CHAPTER_NOT_IN_MODULE` | 400 | `chapterId` is not a chapter of `moduleId` |
-| `MODULE_NOT_ELIGIBLE` | 409 | The module has nothing graded. Show the p1 screen |
+| `MODULE_NOT_ELIGIBLE` | 409 | No longer returned (since 10 December 2026): any module can have one |
 | `MODULE_NOT_FOUND` | 404 | No such module |
 
 **Coming back to step 1:** `PATCH /adaptive-assessment/assessments/:id/details` with any of `title`, `objective`, `expectedOutcomes`, `questionsPerSet`. It returns the assessment object.
@@ -540,6 +494,8 @@ When the step opens, make three calls.
 ```
 
 **2. `GET /adaptive-assessment/modules/:moduleId/graded-chapters`** for the level signal. Skip this call, and hide that part of the page, when the assessment `isBaseline`.
+
+For every other assessment **the level signal is optional**: the instructor may count chapters toward the level, or none. With none counted, every student gets Set C, as a student with no results always did. A module with no graded chapter returns `"chapters": []`; hide the level signal part then, and say that every student will get Set C.
 
 ```json
 {
@@ -769,7 +725,7 @@ For a Baseline the same object describes one set: nothing is common, and each ce
 ```
 
 - The rows of `distribution` are the selected topics. A selected topic with no questions yet is a row of zeros.
-- Leave `levelSignal` out for a Baseline. For every other assessment it is required.
+- Leave `levelSignal` out for a Baseline. For every other assessment it is optional: left out or empty, every student gets Set C; sent, it is checked.
 - **A table that is short, or does not add up, is saved all the same**, so nothing typed is lost. Only the build insists on a table that works.
 
 The response is `{ "assessment": <the assessment object>, "check": <the check object> }`.
@@ -778,7 +734,7 @@ Call it in three places: on **Generate Assessment** (before the build), on **Gen
 
 | Code | HTTP | Meaning |
 |---|---|---|
-| `LEVEL_SIGNAL_INVALID` | 400 | Missing, weights not adding up to 100, a weight outside 1 to 100, a chapter listed twice, or a chapter that is not a graded chapter of this module. `message` is ready to show |
+| `LEVEL_SIGNAL_INVALID` | 400 | Weights not adding up to 100, a weight outside 1 to 100, a chapter listed twice, or a chapter that is not a graded chapter of this module. `message` is ready to show |
 | `TOPIC_NOT_FOUND` | 400 | A `topicId` is not in the organisation's list. `details.topicIds` |
 | `TOPIC_REPEATED` | 400 | A topic is listed twice, or two selected topics have the same name |
 | `ASSESSMENT_LIVE_LOCKED` | 409 | The assessment is live or has ended |
@@ -851,7 +807,7 @@ A Baseline builds one set, with no level:
 | `POOL_SHORT` | 409 | The bank no longer covers the table. `details.shortages`, `details.totalShort` | Go back to step 2 and show the shortage |
 | `DISTRIBUTION_MISSING` | 409 | No table was saved | Go back to step 2 |
 | `DISTRIBUTION_TOTAL_MISMATCH` | 409 | The table does not add up to the questions per set | Go back to step 2 |
-| `LEVEL_SIGNAL_INVALID` | 409 | The saved level signal is missing | Go back to step 2 |
+| `LEVEL_SIGNAL_INVALID` | 409 | The saved level signal is not valid. Rare: it is checked when it is saved | Go back to step 2 |
 | `ASSESSMENT_LIVE_LOCKED` | 409 | The assessment is live or has ended | |
 
 ### 3.6 Step 4: Review sets (p6)
@@ -2220,6 +2176,32 @@ After it has ended:
 
 Questions are in the order the student saw them. `409 ATTEMPT_NOT_SUBMITTED` before the attempt is submitted.
 
+#### Explaining an answer
+
+**`GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation`** → `200`
+
+Why a question's correct option is right, for a question of the student's own set. The design has no control for it; add one per question on "View answers", and call the route when the student opens it rather than for every question at once: each question not explained before costs one AI call.
+
+```json
+{
+  "questionId": 14,
+  "explanation": "Correct option: 1 - First option\n\nBecause …",
+  "cached": false
+}
+```
+
+- **Given right after the student submits**, even while the assessment is still open (decided 16 December 2026). Note the difference from the result: the result's `correctOption` stays `null` until the assessment ends, but an explanation names the correct option at once.
+- The first line, "Correct option: …", is always built from the stored answer. Show `explanation` as text, keeping its line breaks.
+- An explanation is written once per question and kept for every student. `cached` says whether it was kept already; it changes nothing on screen.
+- When the AI is unavailable, the explanation is the first line and "A detailed explanation is not available for this question right now." That is a normal `200`, not an error; asking again later can return the full one.
+- The earlier `POST /ai-assessment/questions/explain` is for assessments made the earlier way.
+
+| Code | HTTP | Meaning |
+|---|---|---|
+| `ATTEMPT_NOT_SUBMITTED` | 409 | The student has not submitted, or never started |
+| `QUESTION_NOT_IN_SET` | 400 | The question is not in the student's set |
+| `ASSESSMENT_NOT_FOUND` | 404 | Deleted, or made the earlier way |
+
 ### 7.7 Module grade (p28)
 
 **`GET /adaptive-assessment/student/modules/:moduleId/grade`**
@@ -2262,7 +2244,7 @@ Returned by create, get, details, settings, publish and schedule, and as `assess
 | `wizardStep` | 1 to 6: the furthest step reached |
 | `topics` | The selected topics: `{ topicId, topicName }` |
 | `distribution` | The saved table: `{ topicId, topicName, easy, medium, hard }` per topic |
-| `levelSignal` | `{ chapterId, title, type, weightage }` per chapter. Empty for a Baseline |
+| `levelSignal` | `{ chapterId, title, type, weightage }` per chapter. Empty for a Baseline, and when no chapter counts |
 | `pool.status` | `not_built`, `built`, `stale` |
 | `pool.builtAt` | When the sets were built |
 | `pool.setCount` | 6, or 1 for a Baseline |
@@ -2301,7 +2283,7 @@ Returned by create, get, details, settings, publish and schedule, and as `assess
 | `ORG_NOT_FOUND` | 404 | |
 | `ORG_MISMATCH` | 403 | Another organisation's module or assessment |
 | `MODULE_NOT_FOUND` | 404 | |
-| `MODULE_NOT_ELIGIBLE` | 409 | Create |
+| `MODULE_NOT_ELIGIBLE` | 409 | No longer returned (since 10 December 2026) |
 | `CHAPTER_NOT_IN_MODULE` | 400 | Create |
 | `ASSESSMENT_NOT_FOUND` | 404 | Missing, deleted, or made the earlier way |
 | `ASSESSMENT_LIVE_LOCKED` | 409 | Any edit, or delete, once live |
@@ -2327,8 +2309,8 @@ Returned by create, get, details, settings, publish and schedule, and as `assess
 | `ASSESSMENT_NOT_OPEN`, `ASSESSMENT_ENDED` | 409 | Start |
 | `ATTEMPT_NOT_FOUND` | 404 | Save, violation or submit before starting; a submission that does not exist |
 | `ATTEMPT_ALREADY_SUBMITTED`, `ATTEMPT_TIME_UP` | 409 | Start, save |
-| `ATTEMPT_NOT_SUBMITTED` | 409 | Result |
-| `QUESTION_NOT_IN_SET` | 400 | Save |
+| `ATTEMPT_NOT_SUBMITTED` | 409 | Result, explanation |
+| `QUESTION_NOT_IN_SET` | 400 | Save, explanation |
 
 ### 8.4 Easy to get wrong
 
@@ -2338,6 +2320,8 @@ Returned by create, get, details, settings, publish and schedule, and as `assess
 - **The result hides which answers were right until the assessment has ended.** Check `answersVisible` before drawing ticks and crosses; `isCorrect: null` does not mean wrong (section 7.6).
 - **An assessment published with no end time never ends by itself.** Until someone ends it (section 4.1) it cannot be edited or deleted, and its students never see the right answers.
 - **A topic in use cannot be renamed**, only one that has no questions and is in no assessment (section 6.3).
+- **An explanation names the correct option right after submitting**, while the result still holds the answer key back until the end (section 7.6).
+- **A six-set assessment with no level signal** gives every student Set C (section 3.4).
 - **`current` is wrapped:** `{ "request": null }`, not a bare `null`.
 - **DELETE of an assessment needs a JSON body.**
 - **Numbers are numbers.** `"20"` is refused where `20` is expected.
@@ -2351,7 +2335,7 @@ Returned by create, get, details, settings, publish and schedule, and as `assess
 
 Run this once on dev, in order. Each step is one screen of the design.
 
-1. Open a module that has a quiz or coding chapter. `eligibility` says `eligible: true`, `wouldBeBaseline: true`.
+1. Open any module. `eligibility` says `eligible: true`, `wouldBeBaseline: true`.
 2. Create the assessment. It comes back with `isBaseline: true`.
 3. Pick topics, save the blueprint with no level signal, build. `build-pool` returns one set.
 4. Review the set, save settings, **Publish Now**.
@@ -2362,3 +2346,4 @@ Run this once on dev, in order. Each step is one screen of the design.
 9. Build: six sets. Schedule it. In the list it is `current` and the first one is `hidden_newer_saved`.
 10. Delete a draft with `{ "confirm": true }`.
 11. As the student of step 5, open `result`: `answersVisible` is `false` and no question says which option was right. As staff, end the first assessment with `POST …/end`. The student's `result` now has `answersVisible: true`, and the assessment can be deleted.
+12. As the same student, right after submitting, open the explanation of a question of her set. A second open returns `cached: true`.

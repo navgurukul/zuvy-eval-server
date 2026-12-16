@@ -147,7 +147,7 @@ function buildProvider(which) {
     }
     const { GenAIProvider } = require(path.join(DIST, 'llm/providers/genai'));
     return {
-      label: `genai (${process.env.GEMINI_MODEL || 'gemini-2.5-flash'})`,
+      label: `genai (${process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite'})`,
       instance: new GenAIProvider(),
     };
   }

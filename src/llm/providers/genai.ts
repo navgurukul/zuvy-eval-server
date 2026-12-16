@@ -2,10 +2,13 @@ import { GoogleGenerativeAI } from '@google/generative-ai';
 import { LLMResponse, LLMProvider } from '../interface';
 
 /**
- * "gemini-pro" was retired and 404s; it was never noticed because the fallback
- * was unreachable. Overridable so a future retirement is an env change.
+ * Google retires these names. "gemini-pro" went first; in December 2026
+ * "gemini-2.5-flash" began to 404 with "no longer available to new users",
+ * naming this one as its replacement. Each time the fallback simply stopped
+ * working. Overridable with GEMINI_MODEL, so the next retirement is an env
+ * change.
  */
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export class GenAIProvider implements LLMProvider {
   private client: GoogleGenerativeAI;

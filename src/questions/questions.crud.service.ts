@@ -19,6 +19,10 @@ import {
   sql,
 } from 'drizzle-orm';
 import { fail } from 'src/adaptive-assessment/errors';
+import {
+  displayStatusOf,
+  isLocked,
+} from 'src/adaptive-assessment/assessment-state.util';
 import { aiAssessment } from 'src/db/schema/ai-assessment';
 import { questionGenerationRequests } from 'src/db/schema/generationRequest';
 import { zuvyBootcampsRO } from 'src/db/schema/zuvy-readonly.schema';
@@ -33,7 +37,11 @@ import {
 } from './schema/zuvy-questions.schema';
 import { CreateQuestionDto } from './dto/create-question.dto';
 import { UpdateQuestionDto } from './dto/update-question.dto';
-import { topicNameEquals, normalizeTopicName } from 'src/topic/topic-name.util';
+import {
+  topicNameEquals,
+  topicNameKey,
+  normalizeTopicName,
+} from 'src/topic/topic-name.util';
 
 /** The vector collection questions are indexed in. */
 const QUESTIONS_COLLECTION = 'QUESTIONS';
@@ -628,10 +636,32 @@ export class QuestionsCrudService {
       throw new BadRequestException('questionSetId must be a positive integer');
     }
 
+    // What is already taken: the set's own questions, or for an assessment
+    // the wizard built, those of all its sets, since replace refuses any.
+    const [set] = await this.db
+      .select({
+        aiAssessmentId: aiAssessmentQuestionSets.aiAssessmentId,
+        wizardStep: aiAssessment.wizardStep,
+      })
+      .from(aiAssessmentQuestionSets)
+      .innerJoin(
+        aiAssessment,
+        eq(aiAssessment.id, aiAssessmentQuestionSets.aiAssessmentId),
+      )
+      .where(eq(aiAssessmentQuestionSets.id, params.questionSetId))
+      .limit(1);
     const existingSetQuestions = await this.db
       .select({ questionId: aiAssessmentQuestions.questionId })
       .from(aiAssessmentQuestions)
-      .where(eq(aiAssessmentQuestions.questionSetId, params.questionSetId));
+      .innerJoin(
+        aiAssessmentQuestionSets,
+        eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+      )
+      .where(
+        set && set.wizardStep !== null
+          ? eq(aiAssessmentQuestionSets.aiAssessmentId, set.aiAssessmentId)
+          : eq(aiAssessmentQuestions.questionSetId, params.questionSetId),
+      );
 
     const conditions: any[] = [
       eq(zuvyQuestions.orgId, orgId),
@@ -737,14 +767,35 @@ export class QuestionsCrudService {
       if (!target || target.orgId !== orgId) {
         throw new NotFoundException('Question not found in the requested set');
       }
-      // The redesigned wizard builds every set to its table's mix and locks
-      // them once live. Swapping one question here would undo both.
-      if (target.wizardStep !== null) {
-        throw fail(
-          409,
-          'REPLACE_NOT_SUPPORTED',
-          'The questions of this assessment are chosen when its pool is built. Change its table and build the pool again.',
-        );
+      const byWizard = target.wizardStep !== null;
+      if (byWizard) {
+        // Read under the row lock every wizard edit takes, so a build or a
+        // publish waits for this swap and this swap for them. One table only:
+        // Postgres refuses the lock clause on this schema's joined reads.
+        const [assessment] = await tx
+          .select({
+            status: aiAssessment.status,
+            startDatetime: aiAssessment.startDatetime,
+            endDatetime: aiAssessment.endDatetime,
+            deletedAt: aiAssessment.deletedAt,
+          })
+          .from(aiAssessment)
+          .where(eq(aiAssessment.id, target.aiAssessmentId))
+          .limit(1)
+          .for('update');
+        if (!assessment || assessment.deletedAt) {
+          throw new NotFoundException(
+            'Question not found in the requested set',
+          );
+        }
+        // Students may be mid-attempt on the sets as they stand.
+        if (isLocked(displayStatusOf(assessment))) {
+          throw fail(
+            409,
+            'ASSESSMENT_LIVE_LOCKED',
+            'Editing is locked once an assessment goes live.',
+          );
+        }
       }
 
       // Which sets change.
@@ -783,13 +834,24 @@ export class QuestionsCrudService {
 
       // A set may hold a question once. The replacement already being in any
       // of the sets about to change - as another set's own question, say -
-      // would put it there twice.
+      // would put it there twice. A wizard assessment holds a question in
+      // one place only: in every set as a common one, or in one set as that
+      // set's own. So there, any set of the assessment holding it clashes.
       const clashes = await tx
         .select({ setId: aiAssessmentQuestions.questionSetId })
         .from(aiAssessmentQuestions)
+        .innerJoin(
+          aiAssessmentQuestionSets,
+          eq(aiAssessmentQuestionSets.id, aiAssessmentQuestions.questionSetId),
+        )
         .where(
           and(
-            inArray(aiAssessmentQuestions.questionSetId, setIds),
+            byWizard
+              ? eq(
+                  aiAssessmentQuestionSets.aiAssessmentId,
+                  target.aiAssessmentId,
+                )
+              : inArray(aiAssessmentQuestions.questionSetId, setIds),
             eq(aiAssessmentQuestions.questionId, newQuestionId),
           ),
         );
@@ -800,18 +862,28 @@ export class QuestionsCrudService {
         );
       }
       if (clashes.length > 0) {
+        const where = [...new Set(clashes.map((c) => c.setId))].join(', ');
         throw new BadRequestException(
-          'Replacement question already exists in another set of this ' +
-            'assessment, and the question being replaced is common to every ' +
-            `set, so it would appear twice there (question set ids: ${[
-              ...new Set(clashes.map((c) => c.setId)),
-            ].join(', ')}). Choose a different replacement.`,
+          byWizard
+            ? 'Replacement question is already in another set of this ' +
+              'assessment, and a question may be in only one place in it ' +
+              `(question set ids: ${where}). Choose a different replacement.`
+            : 'Replacement question already exists in another set of this ' +
+              'assessment, and the question being replaced is common to every ' +
+              `set, so it would appear twice there (question set ids: ${where}). ` +
+              'Choose a different replacement.',
         );
       }
 
       // The replacement must be the org's own question too.
+      const shown = {
+        id: zuvyQuestions.id,
+        question: zuvyQuestions.question,
+        topicName: zuvyQuestions.topicName,
+        difficulty: zuvyQuestions.difficulty,
+      };
       const [replacementQuestion] = await tx
-        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
+        .select(shown)
         .from(zuvyQuestions)
         .where(
           and(
@@ -824,6 +896,35 @@ export class QuestionsCrudService {
         throw new NotFoundException('Replacement question not found');
       }
 
+      const [replacedQuestion] = await tx
+        .select(shown)
+        .from(zuvyQuestions)
+        .where(eq(zuvyQuestions.id, oldQuestionId))
+        .limit(1);
+
+      // The wizard built every set to its table's mix of topics and
+      // difficulties; a swap of another kind would quietly change it.
+      const difficultyOf = (q?: { difficulty: string | null }) =>
+        (q?.difficulty ?? '').trim().toLowerCase();
+      if (
+        byWizard &&
+        (topicNameKey(replacementQuestion.topicName) !==
+          topicNameKey(replacedQuestion?.topicName) ||
+          difficultyOf(replacementQuestion) !== difficultyOf(replacedQuestion))
+      ) {
+        throw fail(
+          400,
+          'REPLACEMENT_MISMATCH',
+          `The replacement must be a ${difficultyOf(replacedQuestion)} question ` +
+            `of "${replacedQuestion?.topicName}", like the one it replaces, so ` +
+            'every set keeps its mix.',
+          {
+            topicName: replacedQuestion?.topicName,
+            difficulty: replacedQuestion?.difficulty,
+          },
+        );
+      }
+
       const updated = await tx
         .update(aiAssessmentQuestions)
         .set({ questionId: newQuestionId, updatedAt: sql`now()` } as any)
@@ -834,12 +935,11 @@ export class QuestionsCrudService {
           ),
         )
         .returning();
-
-      const [replacedQuestion] = await tx
-        .select({ id: zuvyQuestions.id, question: zuvyQuestions.question })
-        .from(zuvyQuestions)
-        .where(eq(zuvyQuestions.id, oldQuestionId))
-        .limit(1);
+      // A build that committed while this waited for the lock replaced the
+      // sets this read: the question is no longer in the requested set.
+      if (updated.length === 0) {
+        throw new NotFoundException('Question not found in the requested set');
+      }
 
       // The requested set's row first, so a caller reading the response as it
       // did before - one row - still gets the row it asked about.

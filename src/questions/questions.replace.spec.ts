@@ -29,7 +29,7 @@ type Row = { questionSetId: number; questionId: number; isCommon: boolean };
 
 function chain(result: unknown[]) {
   const c: Record<string, unknown> = {};
-  for (const step of ['from', 'innerJoin', 'where', 'limit']) {
+  for (const step of ['from', 'innerJoin', 'where', 'limit', 'for']) {
     c[step] = () => c;
   }
   c.then = (
@@ -51,10 +51,13 @@ function build(opts: {
   replacementInOrg?: boolean;
   holding?: number[];
   clashes?: number[];
+  /** The wizard assessment as its row lock reads it. */
+  assessment?: Record<string, unknown>;
 }) {
   const answers: unknown[][] = [
     opts.target ? [{ orgId: ORG, wizardStep: null, ...opts.target }] : [],
   ];
+  if (opts.assessment) answers.push([opts.assessment]);
   if (opts.target?.isCommon) {
     answers.push((opts.holding ?? []).map((setId) => ({ setId })));
   }
@@ -117,7 +120,12 @@ describe('replacing a question in a question set', () => {
       holding: ALL_SETS,
     });
 
-    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG);
+    const result = await service.replaceInQuestionSet(
+      OLD,
+      REQUESTED_SET,
+      NEW,
+      ORG,
+    );
 
     expect(updates).toHaveLength(1);
     const params = paramsOf(updates[0]);
@@ -136,7 +144,12 @@ describe('replacing a question in a question set', () => {
       holding: ALL_SETS,
     });
 
-    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG);
+    const result = await service.replaceInQuestionSet(
+      OLD,
+      REQUESTED_SET,
+      NEW,
+      ORG,
+    );
 
     expect(result).toMatchObject({
       questionSetId: REQUESTED_SET,
@@ -160,7 +173,12 @@ describe('replacing a question in a question set', () => {
       target: { isCommon: false, aiAssessmentId: 5 },
     });
 
-    const result = await service.replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG);
+    const result = await service.replaceInQuestionSet(
+      OLD,
+      REQUESTED_SET,
+      NEW,
+      ORG,
+    );
 
     const params = paramsOf(updates[0]);
     expect(params).toContain(REQUESTED_SET);
@@ -236,7 +254,7 @@ describe('whose sets may be changed', () => {
     { questionSetId: REQUESTED_SET, questionId: OLD, isCommon: false },
   ];
 
-  it("does not find a set of another org, and changes nothing", async () => {
+  it('does not find a set of another org, and changes nothing', async () => {
     const { service, updates } = build({
       rows: own,
       target: { isCommon: false, aiAssessmentId: 5, orgId: 9 },
@@ -264,18 +282,24 @@ describe('whose sets may be changed', () => {
     expect(updates).toHaveLength(0);
   });
 
-  it('leaves the sets of the redesigned wizard alone', async () => {
-    // Built to the table's mix and locked once live; one swap undoes both.
+  it('changes no set of a wizard assessment that has gone live', async () => {
+    // Read under the lock every wizard edit takes: students are on its sets.
     const { service, updates } = build({
       rows: own,
       target: { isCommon: false, aiAssessmentId: 15, wizardStep: 6 },
+      assessment: {
+        status: 'published',
+        startDatetime: new Date(Date.now() - 60_000).toISOString(),
+        endDatetime: null,
+        deletedAt: null,
+      },
     });
 
     const error = (await service
       .replaceInQuestionSet(OLD, REQUESTED_SET, NEW, ORG)
       .catch((e: unknown) => e)) as { code?: string; getStatus(): number };
 
-    expect(error.code).toBe('REPLACE_NOT_SUPPORTED');
+    expect(error.code).toBe('ASSESSMENT_LIVE_LOCKED');
     expect(error.getStatus()).toBe(409);
     expect(updates).toHaveLength(0);
   });

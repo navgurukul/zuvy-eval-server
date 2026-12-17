@@ -58,7 +58,7 @@ These were settled after the tickets were written. The tickets below have been c
 | 17 | Deleting an assessment first scores the attempts students started and never submitted. The grade pages close expired attempts of the module before working out a grade. | BE-17, BE-33, BE-34 |
 | 18 | The result page shows each question's mark as it was recorded when the attempt was scored, so it always adds up to the score, also after an answer key is corrected. | BE-32 |
 | 19 | Times in a request must carry their zone (`2026-10-10T10:00:00+05:30` or `…Z`). Times in a response of the new routes are ISO 8601 in UTC (`2026-10-10T04:30:00.000Z`). | Rule 5 |
-| 20 | **The earlier `/ai-assessment` routes pass over assessments the wizard made**: they do not list, map, publish, start, submit or report on them, and `POST /ai-assessment` does not write over one that shares its chapter. `PUT /questions/:id/replace` works only inside the caller's org and refuses the wizard's sets (`409 REPLACE_NOT_SUPPORTED`), in line with decision D13. | BE-15, BE-18, D13 |
+| 20 | **The earlier `/ai-assessment` routes pass over assessments the wizard made**: they do not list, map, publish, start, submit or report on them, and `POST /ai-assessment` does not write over one that shares its chapter. `PUT /questions/:id/replace` works only inside the caller's org. It also refused the wizard's sets (`409 REPLACE_NOT_SUPPORTED`), in line with D13; decision 32 lifted that. | BE-15, BE-18, D13 |
 | 21 | The badge is the caller's newest request that is generating, or finished and not dismissed. A dismissed request is passed over, so dismissing a newer one does not hide an older one still generating. The same request marks questions New. | BE-21, BE-23 |
 | 22 | `totalGenerated` counts what arrived of what was asked for, cell by cell, so "23 of 28" always equals asked minus missing. Questions stored at another difficulty than asked carry the request id but are not in that number. | BE-19, BE-22 |
 | 23 | A retry or "Generate the remaining N" goes ahead, without its link, when the assessment it began from has been deleted. | BE-21, BE-22 |
@@ -70,6 +70,7 @@ These were settled after the tickets were written. The tickets below have been c
 | 29 | **The services are tested against a real Postgres**: `npm run test:engine`. By default the engine is PGlite, Postgres running inside the test process, which connects to nothing. With `ENGINE_TEST_DATABASE_URL` set to an empty, throwaway database the same tests run over a four-connection pool and the tests of overlapping requests run too. A database that already holds the app's schema is refused. | All |
 | 30 | **An adaptive assessment needs no other chapter** (product owner, 10 December 2026). The design's page 1 asked for a Quiz, Coding Problem or Assessment chapter in the module before one could be created; that requirement is gone, and any module can have one. Counting graded chapters toward a student's level is optional for every assessment: with none counted, **every student gets Set C**, already the rule for a student with no results. All six sets are still built. The eligibility route stays for `wouldBeBaseline`, and always answers `eligible: true` with no requirements. `MODULE_NOT_ELIGIBLE` is no longer returned. | BE-04, BE-05, BE-08, BE-09, BE-11, BE-27 |
 | 31 | **Explanations in the redesign** (product owner, 16 December 2026). `GET /adaptive-assessment/student/assessments/:id/questions/:questionId/explanation` returns `{ questionId, explanation, cached }`, the earlier route's shape, for a question of the student's own set, **as soon as the student has submitted**, even while the assessment is open. The result's `correctOption` still waits for the end; the explanation names the correct option at once, by that choice. Both routes share one explanation service and cache, so a question is explained, and paid for, once, and students asking about the same question at the same moment share one model call. | BE-32 |
+| 32 | **Replacing a question in a set the wizard built** (product owner, 17 December 2026; reverses D13). `PUT /questions/:id/replace` works on a wizard assessment's sets until it goes live; then it is refused with `409 ASSESSMENT_LIVE_LOCKED`, like every other edit. The replacement must have the same topic and difficulty as the question it replaces, so every set keeps the table's mix (`400 REPLACEMENT_MISMATCH`, with `details.topicName` and `details.difficulty`), and must be in no set of the assessment yet (`400`). A common question is replaced in every set, a set's own question in that set only. The swap reads the assessment under the row lock of decision 14, so it and a build take turns. `GET /questions/replace` leaves out the questions of every set of the assessment, not only the set asked about, so it offers only what the replace accepts. The pool stays built and a scheduled assessment stays scheduled: the sets still match the table. `REPLACE_NOT_SUPPORTED` is no longer returned. Request and response shapes are unchanged. | BE-12, BE-15, D13 |
 
 ---
 
@@ -808,7 +809,7 @@ A new builder that uses the saved table and the org's bank. The old mapping stay
 
 - `GET /adaptive-assessment/assessments/:id` returns everything on the page, plus `displayStatus`: `draft`, `scheduled`, `published` or `ended`, worked out from the status and the clock.
 - `PATCH …/schedule` changes start and end while `displayStatus` is `scheduled`, with the checks of BE-14.
-- **The lock:** once `displayStatus` is `published` or `ended`, details, blueprint, build, settings and schedule are all refused with `ASSESSMENT_LIVE_LOCKED`.
+- **The lock:** once `displayStatus` is `published` or `ended`, details, blueprint, build, settings and schedule are all refused with `ASSESSMENT_LIVE_LOCKED`, and so is replacing a question in its sets (decision 32).
 
 **Done when**
 
@@ -1899,7 +1900,8 @@ Returned by `GET /adaptive-assessment/assessments/:id`.
 | `CONFIRMATION_REQUIRED` | 400 | Delete without `{ "confirm": true }` |
 | `TOPIC_IN_USE` | 409 | With `details.questions` and `details.assessments` |
 | `GENERATION_REQUEST_NOT_FOUND` | 404 | Not the caller's request |
-| `REPLACE_NOT_SUPPORTED` | 409 | Replace on a set the wizard built |
+| `REPLACE_NOT_SUPPORTED` | 409 | Replace on a set the wizard built. No longer returned (decision 32) |
+| `REPLACEMENT_MISMATCH` | 400 | Replace on a set the wizard built, with a question of another topic or difficulty. With `details.topicName` and `details.difficulty` (decision 32) |
 
 ---
 
@@ -1921,7 +1923,7 @@ Each has a default. Work follows the default unless someone decides otherwise.
 | **D10** | Can the current assessment be deleted? The design shows no bin on its row. | Allowed before it goes live and after it ends. Refused while live. |
 | **D11** | Does "Publish Now" need an end time? | Optional. |
 | **D12** | The allowance for a submit in flight at the deadline. | 30 seconds. |
-| **D13** | Should Review offer replacing a question? The design has no such control. | No. |
+| **D13** | Should Review offer replacing a question? The design has no such control. | **Decided 17 December 2026: yes** (decision 32), until the assessment goes live, with a question of the same topic and difficulty that no set of it holds. |
 | **D14** | Which Zuvy chapter type is the "Adaptive Assessment" chapter? Zuvy's code uses types 1 to 8 and 10; none is for it. | The eval server takes the chapter id from the client and does not depend on its type. The Zuvy team should confirm. |
 | **D15** | "Latest 3 graded chapters": chapters have no created date. | Latest by position in the module, then by id. |
 | **D16** | "One at a time" and "Bulk upload" in Create New MCQ: do they create Zuvy Eval questions, or Zuvy's own bank questions? | Zuvy's own. `POST /questions` already creates one Zuvy Eval question if it is needed. |

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, notInArray } from 'drizzle-orm';
 import { AiAssessmentMappingHelpers } from 'src/ai-assessment/ai-assessment.mapping.helpers';
 import { AiAssessmentMappingService } from 'src/ai-assessment/ai-assessment.mapping.service';
 import { aiAssessmentQuestionSets } from 'src/ai-assessment/ai-assessment.question-set.schema';
@@ -1165,7 +1165,7 @@ describe('the earlier flow, beside the wizard', () => {
           ORG,
         ),
       ),
-    ).toBe('REPLACE_NOT_SUPPORTED');
+    ).toBe('ASSESSMENT_LIVE_LOCKED');
   });
 
   it('publishes again without moving a student who has submitted to another set', async () => {
@@ -1464,5 +1464,250 @@ describe('ending a live assessment now', () => {
       (await s.assessments.remove(baselineId, { confirm: true }, STAFF))
         .deleted,
     ).toBe(true);
+  });
+});
+
+describe('replacing one question in a set the wizard built', () => {
+  // Decided 17 December 2026: allowed until the assessment goes live, with a
+  // question of the same topic and difficulty that is in no set of the
+  // assessment yet, and a common question replaced in every set.
+  const NEW_DRAFT = {
+    moduleId: MODULE,
+    chapterId: CHAPTER.ADAPTIVE,
+    objective: 'wug',
+    expectedOutcomes: 'lorp',
+    questionsPerSet: 5,
+  };
+  let assessmentId: number;
+  type Placed = { setId: number; questionId: number; isCommon: boolean };
+
+  const draftWithSixSets = async (title: string) => {
+    const created = await s.assessments.create({ ...NEW_DRAFT, title }, STAFF);
+    const ids = await topicIds(s);
+    await s.assessments.saveBlueprint(
+      created.id,
+      { distribution: [{ topicId: ids.Lorp, easy: 2, medium: 2, hard: 1 }] },
+      STAFF,
+    );
+    await s.assessments.buildPool(created.id, STAFF);
+    return created.id;
+  };
+  const setsOf = async (id: number) =>
+    (
+      await engine.db
+        .select({ id: aiAssessmentQuestionSets.id })
+        .from(aiAssessmentQuestionSets)
+        .where(eq(aiAssessmentQuestionSets.aiAssessmentId, id))
+        .orderBy(aiAssessmentQuestionSets.setIndex)
+    ).map((set) => set.id);
+  const placedIn = async (id: number): Promise<Placed[]> =>
+    engine.db
+      .select({
+        setId: aiAssessmentQuestions.questionSetId,
+        questionId: aiAssessmentQuestions.questionId,
+        isCommon: aiAssessmentQuestions.isCommon,
+      })
+      .from(aiAssessmentQuestions)
+      .where(inArray(aiAssessmentQuestions.questionSetId, await setsOf(id)));
+  const kindOf = async (questionId: number) => {
+    const [row] = await engine.db
+      .select({
+        topicName: zuvyQuestions.topicName,
+        difficulty: zuvyQuestions.difficulty,
+      })
+      .from(zuvyQuestions)
+      .where(eq(zuvyQuestions.id, questionId));
+    return row;
+  };
+  /** What the Replace dialog is offered for one question of one set. */
+  const offered = async (questionId: number, setId: number) => {
+    const kind = await kindOf(questionId);
+    const page = await s.bank.findReplacements({
+      orgId: ORG,
+      topicName: kind.topicName,
+      difficulty: kind.difficulty!,
+      questionSetId: setId,
+      excludeId: questionId,
+    });
+    return (page.data as Array<{ id: number }>).map((q) => q.id);
+  };
+
+  it('offers only questions of the same kind that no set of the assessment holds', async () => {
+    assessmentId = await draftWithSixSets('Replace in place');
+    const [first] = await setsOf(assessmentId);
+    const placed = await placedIn(assessmentId);
+    const common = placed.find((p) => p.setId === first && p.isCommon)!;
+
+    const ids = await offered(common.questionId, first);
+
+    expect(ids.length).toBeGreaterThan(0);
+    // Not only the set being looked at: a question another set holds would
+    // sit twice in the assessment.
+    const used = new Set(placed.map((p) => p.questionId));
+    expect(ids.filter((id) => used.has(id))).toEqual([]);
+    const kind = await kindOf(common.questionId);
+    for (const id of ids) {
+      const other = await kindOf(id);
+      expect(other.topicName.toLowerCase()).toBe(kind.topicName.toLowerCase());
+      expect(other.difficulty!.trim().toLowerCase()).toBe(
+        kind.difficulty!.trim().toLowerCase(),
+      );
+    }
+  });
+
+  it("replaces a common question in all six sets, and a set's own in that set only", async () => {
+    const sets = await setsOf(assessmentId);
+    const before = await placedIn(assessmentId);
+    const common = before.find((p) => p.setId === sets[0] && p.isCommon)!;
+    const own = before.find((p) => p.setId === sets[0] && !p.isCommon)!;
+
+    const [forCommon] = await offered(common.questionId, sets[0]);
+    const replacedCommon = await s.bank.replaceInQuestionSet(
+      common.questionId,
+      sets[0],
+      forCommon,
+      ORG,
+    );
+    expect(replacedCommon).toMatchObject({
+      questionSetId: sets[0],
+      replacementQuestionId: forCommon,
+      setsUpdated: 6,
+    });
+
+    // The question just swapped out is in no set now, so it is offered
+    // again; the one now common to every set is not.
+    const forOwnOffers = await offered(own.questionId, sets[0]);
+    expect(forOwnOffers).not.toContain(forCommon);
+    const forOwn = forOwnOffers.find((id) => id !== common.questionId)!;
+    expect(
+      await s.bank.replaceInQuestionSet(own.questionId, sets[0], forOwn, ORG),
+    ).toMatchObject({ setsUpdated: 1, updatedQuestionSetIds: [sets[0]] });
+
+    const after = await placedIn(assessmentId);
+    const holding = (questionId: number) =>
+      after.filter((p) => p.questionId === questionId).map((p) => p.setId);
+    expect(holding(common.questionId)).toEqual([]);
+    expect(holding(forCommon).sort()).toEqual([...sets].sort());
+    expect(holding(own.questionId)).toEqual([]);
+    expect(holding(forOwn)).toEqual([sets[0]]);
+    // The six sets keep their shape: as many questions, as many common.
+    expect(after).toHaveLength(before.length);
+    expect(after.filter((p) => p.isCommon)).toHaveLength(
+      before.filter((p) => p.isCommon).length,
+    );
+    // The pool is still the one built: the table's mix is unchanged.
+    expect((await s.assessments.get(assessmentId, STAFF)).pool).toMatchObject({
+      status: 'built',
+    });
+  });
+
+  it('refuses a replacement of another topic or difficulty, and one another set holds', async () => {
+    const sets = await setsOf(assessmentId);
+    const placed = await placedIn(assessmentId);
+    const own = placed.find((p) => p.setId === sets[1] && !p.isCommon)!;
+    const kind = await kindOf(own.questionId);
+
+    // Of another topic: the assessment's table asks for Lorp only.
+    const [elsewhere] = await engine.db
+      .select({ id: zuvyQuestions.id })
+      .from(zuvyQuestions)
+      .where(
+        and(
+          eq(zuvyQuestions.orgId, ORG),
+          eq(zuvyQuestions.topicName, 'Wug'),
+          notInArray(
+            zuvyQuestions.id,
+            placed.map((p) => p.questionId),
+          ),
+        ),
+      )
+      .limit(1);
+    expect(
+      await codeOf(
+        s.bank.replaceInQuestionSet(own.questionId, sets[1], elsewhere.id, ORG),
+      ),
+    ).toBe('REPLACEMENT_MISMATCH');
+
+    // Of the same kind, but already another set's own question.
+    let takenElsewhere: number | undefined;
+    for (const p of placed) {
+      if (p.setId === sets[1] || p.isCommon) continue;
+      const other = await kindOf(p.questionId);
+      if (other.difficulty === kind.difficulty) takenElsewhere = p.questionId;
+    }
+    expect(takenElsewhere).toBeDefined();
+    expect(
+      await codeOf(
+        s.bank.replaceInQuestionSet(
+          own.questionId,
+          sets[1],
+          takenElsewhere!,
+          ORG,
+        ),
+      ),
+    ).toBe('BadRequestException');
+
+    // Nothing changed.
+    expect(await placedIn(assessmentId)).toEqual(placed);
+  });
+
+  it('is refused once the assessment is live, and for one that is deleted', async () => {
+    const sets = await setsOf(assessmentId);
+    const placed = await placedIn(assessmentId);
+    const own = placed.find((p) => p.setId === sets[2] && !p.isCommon)!;
+    const [spare] = await offered(own.questionId, sets[2]);
+    await s.assessments.updateSettings(
+      assessmentId,
+      {
+        passingPercentage: 60,
+        timeLimitMinutes: 20,
+        proctoring: { copyPaste: false, tabChange: true, maxViolations: 2 },
+      },
+      STAFF,
+    );
+    await s.assessments.publish(assessmentId, { mode: 'now' }, STAFF);
+
+    expect(
+      await codeOf(
+        s.bank.replaceInQuestionSet(own.questionId, sets[2], spare, ORG),
+      ),
+    ).toBe('ASSESSMENT_LIVE_LOCKED');
+    expect(await placedIn(assessmentId)).toEqual(placed);
+
+    const gone = await draftWithSixSets('Deleted before its replace');
+    const [goneSet] = await setsOf(gone);
+    const goneOwn = (await placedIn(gone)).find(
+      (p) => p.setId === goneSet && !p.isCommon,
+    )!;
+    const [goneSpare] = await offered(goneOwn.questionId, goneSet);
+    await s.assessments.remove(gone, { confirm: true }, STAFF);
+    expect(
+      await codeOf(
+        s.bank.replaceInQuestionSet(
+          goneOwn.questionId,
+          goneSet,
+          goneSpare,
+          ORG,
+        ),
+      ),
+    ).toBe('NotFoundException');
+  });
+
+  it('is not found for staff of another org, whose bank this is not', async () => {
+    const [first] = await setsOf(assessmentId);
+    const own = (await placedIn(assessmentId)).find(
+      (p) => p.setId === first && !p.isCommon,
+    )!;
+
+    expect(
+      await codeOf(
+        s.bank.replaceInQuestionSet(
+          own.questionId,
+          first,
+          own.questionId + 1,
+          OTHER_ORG,
+        ),
+      ),
+    ).toBe('NotFoundException');
   });
 });

@@ -35,6 +35,10 @@ const guardsOf = (controller: object) =>
 describe('the adaptive assessment module', () => {
   it('builds, with every service given what it asks for', async () => {
     process.env.JWT_SECRET_KEY = 'a-test-key-that-signs-nothing';
+    // The model clients refuse to be made without a key, and GitHub's runner
+    // has none. Nothing here calls a model.
+    process.env.OPENAI_KEY ||= 'wug';
+    process.env.GOOGLE_GENAI_API_KEY ||= 'wug';
     const moduleRef = await Test.createTestingModule({
       imports: [
         ConfigModule.forRoot({ isGlobal: true, ignoreEnvFile: true }),

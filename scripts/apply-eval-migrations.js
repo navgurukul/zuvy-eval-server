@@ -24,6 +24,16 @@ const ALLOWLIST = [
   'llm_usage',
 ];
 
+/**
+ * Tables created by migrations after 001.
+ *
+ * Kept apart from ALLOWLIST on purpose: that list is what 001 must create,
+ * what tells an already-provisioned database apart, and what the row-count
+ * guard watches, and none of those may change because a later migration adds
+ * a table. A table here starts empty, so there are no rows of it to guard.
+ */
+const ADDED_TABLES = ['question_generation_requests', 'ai_assessment_violations'];
+
 const PARENT = [
   'users',
   'zuvy_bootcamps',
@@ -109,17 +119,44 @@ function assertSqlSafe(sql, schema, filename) {
     return;
   }
 
+  // After 001 a migration may only add structure, never change rows:
+  //   - relax a column:   ALTER COLUMN ... DROP NOT NULL
+  //   - add a column:     ADD COLUMN IF NOT EXISTS, one per statement
+  //   - add a new table:  CREATE TABLE IF NOT EXISTS, for a table in ADDED_TABLES
+  // Anything else is refused. The row-count guard in main() is separate from
+  // this and applies to every migration regardless.
   for (const stmt of splitStatements(sql)) {
-    const m = normalize(stmt).match(
-      /^ALTER TABLE "([^"]+)"\."([^"]+)" ALTER COLUMN "([^"]+)" DROP NOT NULL$/i,
-    );
-    if (!m) {
+    const one = normalize(stmt);
+
+    const create = one.match(/^CREATE TABLE IF NOT EXISTS "([^"]+)"\."([^"]+)" \(/i);
+    if (create) {
+      if (create[1] !== schema) {
+        throw new Error(
+          `${filename} CREATE TABLE targets schema ${create[1]}, expected ${schema}`,
+        );
+      }
+      if (!ADDED_TABLES.includes(create[2])) {
+        throw new Error(`Refusing to create non-eval table ${create[1]}.${create[2]}`);
+      }
+      continue;
+    }
+
+    const m =
+      one.match(
+        /^ALTER TABLE "([^"]+)"\."([^"]+)" ALTER COLUMN "([^"]+)" DROP NOT NULL$/i,
+      ) ||
+      one.match(
+        /^ALTER TABLE "([^"]+)"\."([^"]+)" ADD COLUMN IF NOT EXISTS "([a-z_][a-z0-9_]*)" (.+)$/i,
+      );
+    // A column definition is a type and perhaps a default. A second clause
+    // riding along after it - another ADD, a DROP, a RENAME - is not.
+    if (!m || (m[4] && /\b(ADD|DROP|ALTER|RENAME|REFERENCES)\b/i.test(m[4]))) {
       throw new Error(`Refusing statement in ${filename}: ${stmt}`);
     }
     if (m[1] !== schema) {
       throw new Error(`${filename} ALTER targets schema ${m[1]}, expected ${schema}`);
     }
-    if (!ALLOWLIST.includes(m[2])) {
+    if (!ALLOWLIST.includes(m[2]) && !ADDED_TABLES.includes(m[2])) {
       throw new Error(`Refusing ALTER on non-eval table ${m[1]}.${m[2]}`);
     }
   }
@@ -274,7 +311,13 @@ async function main() {
   await client.end();
 }
 
-main().catch((e) => {
-  console.error(e);
-  process.exit(1);
-});
+module.exports = { assertSqlSafe, substituteSchema, splitStatements };
+
+// Only when run as a script: importing this file - to test the rules above -
+// must never open a database connection.
+if (require.main === module) {
+  main().catch((e) => {
+    console.error(e);
+    process.exit(1);
+  });
+}

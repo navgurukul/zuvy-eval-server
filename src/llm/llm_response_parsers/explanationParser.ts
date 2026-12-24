@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { stripFencesAndNoise } from './evaluationParser';
 
 /**
  * Matches the JSON shape correctOptionExplanationPrompt asks for:
@@ -53,7 +52,7 @@ export function parseQuestionExplanation(
 ): QuestionExplanation | null {
   if (!raw?.trim()) return null;
 
-  const jsonChunk = extractFirstJsonObject(stripFencesAndNoise(raw));
+  const jsonChunk = extractFirstJsonObject(raw);
   if (!jsonChunk) return null;
 
   let parsed: unknown;

@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -8,49 +9,25 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { CreateAiAssessmentDto } from './dto/create-ai-assessment.dto';
-import { UpdateAiAssessmentDto } from './dto/update-ai-assessment.dto';
-import { GenerateAssessmentDto } from './dto/create-ai-assessment.dto';
 import { zuvyBatchEnrollments, users } from 'src/db/schema/parentSchema';
-import { questionStudentAnswerRelation } from 'src/db/schema/questionStdAns';
 import { studentLevelRelation } from 'src/db/schema/studentLevel';
 import { levels } from 'src/db/schema/level';
-import { aiAssessment } from 'src/db/schema/ai-assessment';
-import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
-import { correctAnswers } from 'src/db/schema/correctAns';
-import { studentAssessment } from 'src/db/schema/stdAssessment';
-import { SubmitAssessmentDto } from './dto/create-ai-assessment.dto';
-import { LlmService } from 'src/llm/llm.service';
 import {
-  answerEvaluationPrompt,
-  generateMcqPrompt,
-} from './system_prompts/system_prompts';
-import { parseLlmEvaluation } from 'src/llm/llm_response_parsers/evaluationParser';
-import { QuestionEvaluationService } from 'src/questions-by-llm/question-evaluation.service';
-import { eq, and, desc, inArray, sum } from 'drizzle-orm';
-import { parseLlmMcq } from 'src/llm/llm_response_parsers/mcqParser';
-import { QuestionsByLlmService } from 'src/questions-by-llm/questions-by-llm.service';
+  aiAssessment,
+  inOrg,
+  madeByEarlierFlow,
+} from 'src/db/schema/ai-assessment';
+import { zuvyBootcampsRO } from 'src/db/schema/zuvy-readonly.schema';
+import { aiAssessmentQuestionSets } from './ai-assessment.question-set.schema';
+import { studentAssessment } from 'src/db/schema/stdAssessment';
+import { eq, and, desc, inArray, ne } from 'drizzle-orm';
 import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { LLMUsageService } from 'src/llm/llmUsage.service';
-import { StorageService } from 'src/storage/storage.service';
-import { AiAssessmentService } from './ai-assessment.service';
-// import { encode } from '@toon-format/toon';
 
 @Injectable()
 export class AiAssessmentCrudService {
   private readonly logger = new Logger(AiAssessmentCrudService.name);
-  constructor(
-    @Inject(DRIZZLE_DB) private readonly db: NodePgDatabase,
-    private readonly questionByLlmService: QuestionsByLlmService,
-    private readonly llmService: LlmService,
-    private readonly aiAssessmentService: AiAssessmentService,
-  ) {}
-
-  //  async getTopicsOfAssessments(assessmentIds: number[]) {
-  //   try {
-  //     if (!assessmentIds || assessmentIds.length === 0) {
-  //       return [];
-  //     }
+  constructor(@Inject(DRIZZLE_DB) private readonly db: NodePgDatabase) {}
 
   //     const topicsData = await this.db
   //       .select({
@@ -71,6 +48,7 @@ export class AiAssessmentCrudService {
 
   async findAll(
     userId: number,
+    orgId: number | null,
     bootcampId?: number | string,
     chapterId?: number | string,
     moduleId?: number | string,
@@ -105,6 +83,10 @@ export class AiAssessmentCrudService {
       (validStatuses as readonly string[]).includes(normalizedStatus);
 
     const conditions = [
+      madeByEarlierFlow(),
+      // Every org's assessments, drafts included, used to be listed to
+      // whoever asked.
+      inOrg(orgId),
       hasBootcampFilter
         ? eq(aiAssessment.bootcampId, parsedBootcampId)
         : undefined,
@@ -123,182 +105,6 @@ export class AiAssessmentCrudService {
 
     return query;
   }
-
-  async getDistinctLevelsByAssessment(
-    aiAssessmentId: number,
-    bootcampId: number,
-  ) {
-    const results = await this.db
-      .select({
-        id: levels.id,
-        grade: levels.grade,
-        scoreRange: levels.scoreRange,
-        scoreMin: levels.scoreMin,
-        scoreMax: levels.scoreMax,
-        hardship: levels.hardship,
-        meaning: levels.meaning,
-        createdAt: levels.createdAt,
-        updatedAt: levels.updatedAt,
-      })
-      .from(studentLevelRelation)
-      .innerJoin(levels, eq(levels.id, studentLevelRelation.levelId))
-      .where(eq(studentLevelRelation.bootcampId, bootcampId))
-      .groupBy(levels.id);
-
-    return results;
-  }
-
-  async getTotalQuestions(assessmentIds: number[]) {
-    try {
-      if (!assessmentIds || assessmentIds.length === 0) return 0;
-
-      const [result] = await this.db
-        .select({
-          totalQuestions: sum(aiAssessment.totalNumberOfQuestions).as(
-            'totalQuestions',
-          ),
-        })
-        .from(aiAssessment)
-        .where(inArray(aiAssessment.id, assessmentIds));
-
-      return Number(result?.totalQuestions || 0);
-    } catch (error) {
-      this.logger.error('Error fetching total questions:', error);
-      throw new InternalServerErrorException('Failed to fetch total questions');
-    }
-  }
-
-  async generateMcqPromptsForEachLevel(
-    levels,
-    aiAssessmentId,
-    allQuestions,
-    topicOfCurrentAssessment,
-    totalQuestions,
-  ) {
-    // const systemPrompts = [];
-    if (levels.length == 0) {
-      const levelDescription = 'Base Level.';
-      // const audience = 'student';
-      let previous_mcqs_str;
-      const baseLinePrompt = '';
-      if (allQuestions.length == 0) {
-        previous_mcqs_str =
-          'There is no previous assessment for your reference. This is a base line assessment. Hence produce average level questions on the selected topics.';
-      } else {
-        previous_mcqs_str = JSON.stringify(allQuestions);
-      }
-
-      const prompt = generateMcqPrompt(
-        'Beginners Level.',
-        levelDescription,
-        // audience,
-        previous_mcqs_str,
-        topicOfCurrentAssessment,
-        totalQuestions,
-      );
-
-      const aiResponse = await this.llmService.generateCompletion(prompt);
-      const aiUsage = await this.aiAssessmentService.saveTokenUsage(
-        aiAssessmentId,
-        aiResponse,
-      );
-      const parsedAiResponse = await parseLlmMcq(aiResponse.text);
-      await this.questionByLlmService.create(
-        { questions: parsedAiResponse.evaluations, levelId: null },
-        aiAssessmentId,
-      );
-    }
-    for (const level of levels) {
-      const levelName = level.grade;
-      const levelDescription =
-        level.meaning || `${levelName} — ${level.scoreRange}`;
-      // const audience = 'student';
-      let previous_mcqs_str;
-      const baseLinePrompt = '';
-      if (allQuestions.length == 0) {
-        previous_mcqs_str =
-          'There is no previous assessment for your reference. This is a base line assessment. Hence produce average level questions on the selected topics.';
-      } else {
-        previous_mcqs_str = JSON.stringify(allQuestions);
-      }
-
-      const prompt = generateMcqPrompt(
-        levelName,
-        levelDescription,
-        // audience,
-        previous_mcqs_str,
-        topicOfCurrentAssessment,
-        totalQuestions,
-      );
-
-      const aiResponse = await this.llmService.generateCompletion(prompt);
-      const aiUsage = await this.aiAssessmentService.saveTokenUsage(
-        aiAssessmentId,
-        aiResponse,
-      );
-      const parsedAiResponse = await parseLlmMcq(aiResponse.text);
-      await this.questionByLlmService.create(
-        { questions: parsedAiResponse.evaluations, levelId: level.id },
-        aiAssessmentId,
-      );
-      // systemPrompts.push({
-      //   levelId: level.id,
-      //   grade: level.grade,
-      //   prompt,
-      // });
-    }
-    // return systemPrompts;
-  }
-
-  // async generate(userId, generateAssessmentDto: GenerateAssessmentDto) {
-  //   const { aiAssessmentId, bootcampId } = generateAssessmentDto;
-  //   const distinctLevels =
-  //     await this.getDistinctLevelsByAssessment(aiAssessmentId, bootcampId);
-  //   const allAssessmentOfABootcamp = await this.findAll(
-  //     userId,
-  //     generateAssessmentDto.bootcampId,
-  //   );
-  //   const assessmentIds = allAssessmentOfABootcamp.map((a) => a.id);
-  //   const allQuestionsOfAllAssessmentsInABootcamp =
-  //     await this.questionByLlmService.getAllLlmQuestionsOfAllAssessments(
-  //       assessmentIds,
-  //     );
-  //   const topicOfCurrentAssessment = await this.getTopicsOfAssessments([
-  //     generateAssessmentDto.aiAssessmentId,
-  //   ]);
-  //   const totalQuestions = await this.getTotalQuestions([
-  //     generateAssessmentDto.aiAssessmentId,
-  //   ]);
-  //   await this.generateMcqPromptsForEachLevel(
-  //     distinctLevels,
-  //     aiAssessmentId,
-  //     allQuestionsOfAllAssessmentsInABootcamp,
-  //     topicOfCurrentAssessment[0].topics,
-  //     totalQuestions,
-  //   );
-  // }
-
-  // async create(userId, createAiAssessmentDto: CreateAiAssessmentDto) {
-  //   try {
-  //       const { inserted, enrolledStudentsCount } = await this.db.transaction(
-  //       async (tx) => {
-  //           const scope = createAiAssessmentDto.scope ?? 'bootcamp';
-  //           const payload: any = {
-  //             bootcampId: createAiAssessmentDto.bootcampId,
-  //             scope,
-  //             domainId: scope === 'domain' ? createAiAssessmentDto.domainId ?? null : null,
-  //             title: createAiAssessmentDto.title,
-  //             description: createAiAssessmentDto.description ?? null,
-  //             topics: createAiAssessmentDto.topics,
-  //             audience: createAiAssessmentDto.audience ?? null,
-  //             totalNumberOfQuestions:
-  //                 createAiAssessmentDto.totalNumberOfQuestions,
-  //             totalQuestionsWithBuffer: Math.floor(
-  //                 createAiAssessmentDto.totalNumberOfQuestions * 2.25,
-  //             ),
-  //             startDatetime: createAiAssessmentDto.startDatetime,
-  //             endDatetime: createAiAssessmentDto.endDatetime,
-  //           };
 
   //           const [aiRow] = await tx
   //           .insert(aiAssessment)
@@ -356,7 +162,11 @@ export class AiAssessmentCrudService {
   //   }
   // }
 
-  async create(userId: number, dto: CreateAiAssessmentDto) {
+  async create(
+    userId: number,
+    dto: CreateAiAssessmentDto,
+    orgId: number | null,
+  ) {
     const { inserted, enrolledStudentsCount, wasUpdated } =
       await this.db.transaction(async (tx) => {
         // A chapter has one assessment. Reusing POST for an existing chapter
@@ -365,8 +175,29 @@ export class AiAssessmentCrudService {
         const [existingAssessment] = await tx
           .select()
           .from(aiAssessment)
-          .where(eq(aiAssessment.chapterId, dto.chapterId))
+          // Only an assessment this flow made: one made by the redesigned
+          // wizard for the same chapter must not be written over.
+          .where(
+            and(eq(aiAssessment.chapterId, dto.chapterId), madeByEarlierFlow()),
+          )
           .limit(1);
+
+        // Neither the course named in the body nor the one the chapter's
+        // assessment already sits in may be another org's: this would
+        // enrol its students, or write over its assessment.
+        for (const bootcampId of [
+          dto.bootcampId,
+          existingAssessment?.bootcampId,
+        ]) {
+          if (
+            bootcampId != null &&
+            !(await this.bootcampInOrg(tx, bootcampId, orgId))
+          ) {
+            throw new ForbiddenException(
+              'That course belongs to another organization.',
+            );
+          }
+        }
 
         const assessmentValues = {
           bootcampId: dto.bootcampId,
@@ -487,7 +318,26 @@ export class AiAssessmentCrudService {
       .join(',')}}`;
   }
 
-  private async loadAssessmentOrFail(aiAssessmentId: number) {
+  /** Whether the course is one of the org's; any is, for a super admin. */
+  private async bootcampInOrg(
+    db: Pick<NodePgDatabase, 'select'>,
+    bootcampId: number,
+    orgId: number | null,
+  ) {
+    if (orgId === null) return true;
+    const [bootcamp] = await db
+      .select({ orgId: zuvyBootcampsRO.organizationId })
+      .from(zuvyBootcampsRO)
+      .where(eq(zuvyBootcampsRO.id, bootcampId))
+      .limit(1);
+    return bootcamp?.orgId === orgId;
+  }
+
+  /** The assessment, if it is one of the earlier flow's and of this org. */
+  private async loadAssessmentOrFail(
+    aiAssessmentId: number,
+    orgId: number | null,
+  ) {
     const [assessment] = await this.db
       .select({
         id: aiAssessment.id,
@@ -495,7 +345,13 @@ export class AiAssessmentCrudService {
         bootcampId: aiAssessment.bootcampId,
       })
       .from(aiAssessment)
-      .where(eq(aiAssessment.id, aiAssessmentId))
+      .where(
+        and(
+          eq(aiAssessment.id, aiAssessmentId),
+          madeByEarlierFlow(),
+          inOrg(orgId),
+        ),
+      )
       .limit(1);
 
     if (!assessment) {
@@ -527,8 +383,9 @@ export class AiAssessmentCrudService {
   private async resolveStudentLevel(
     studentId: number,
     bootcampId: number,
+    db: Pick<NodePgDatabase, 'select'> = this.db,
   ): Promise<string | null> {
-    const [row] = await this.db
+    const [row] = await db
       .select({ grade: levels.grade })
       .from(studentLevelRelation)
       .innerJoin(levels, eq(levels.id, studentLevelRelation.levelId))
@@ -546,8 +403,17 @@ export class AiAssessmentCrudService {
   private async assignQuestionSetsToStudents(
     aiAssessmentId: number,
     bootcampId: number,
+    db: Pick<NodePgDatabase, 'select' | 'update'> = this.db,
   ) {
-    const sets = await this.db
+    // A student who has submitted stays on the set they answered. Moved to
+    // another by a second publish, most of what they answered was no longer
+    // "their" questions, and its explanations were refused.
+    const waiting = and(
+      eq(studentAssessment.aiAssessmentId, aiAssessmentId),
+      ne(studentAssessment.status, 1),
+    );
+
+    const sets = await db
       .select({
         id: aiAssessmentQuestionSets.id,
         label: aiAssessmentQuestionSets.label,
@@ -560,25 +426,25 @@ export class AiAssessmentCrudService {
 
     const isBaseline = sets.length === 1 && sets[0].label === 'BASELINE';
 
-    const students = await this.db
+    const students = await db
       .select({
         id: studentAssessment.id,
         studentId: studentAssessment.studentId,
       })
       .from(studentAssessment)
-      .where(eq(studentAssessment.aiAssessmentId, aiAssessmentId));
+      .where(waiting);
 
     if (students.length === 0) return;
 
     if (isBaseline) {
       const setId = sets[0].id;
-      await this.db
+      await db
         .update(studentAssessment)
         .set({
           questionSetId: setId,
           updatedAt: new Date().toISOString(),
         } as any)
-        .where(eq(studentAssessment.aiAssessmentId, aiAssessmentId));
+        .where(waiting);
       return;
     }
 
@@ -593,12 +459,13 @@ export class AiAssessmentCrudService {
       const grade = await this.resolveStudentLevel(
         student.studentId,
         bootcampId,
+        db,
       );
       const normalizedGrade = grade?.toUpperCase() ?? null;
       const assignedSetId =
         (normalizedGrade && setByLevel.get(normalizedGrade)) || fallbackSetId;
 
-      await this.db
+      await db
         .update(studentAssessment)
         .set({
           questionSetId: assignedSetId,
@@ -608,8 +475,8 @@ export class AiAssessmentCrudService {
     }
   }
 
-  async draftAssessment(aiAssessmentId: number) {
-    await this.loadAssessmentOrFail(aiAssessmentId);
+  async draftAssessment(aiAssessmentId: number, orgId: number | null) {
+    await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const now = new Date().toISOString();
 
     await this.db
@@ -628,27 +495,33 @@ export class AiAssessmentCrudService {
 
   async scheduleAssessment(
     aiAssessmentId: number,
+    orgId: number | null,
     startDatetime: string,
     endDatetime?: string,
   ) {
-    const assessment = await this.loadAssessmentOrFail(aiAssessmentId);
+    const assessment = await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const sets = await this.requireQuestionSets(aiAssessmentId);
     const now = new Date().toISOString();
 
-    await this.db
-      .update(aiAssessment)
-      .set({
-        status: 'scheduled',
-        startDatetime,
-        endDatetime: endDatetime ?? null,
-        updatedAt: now,
-      } as any)
-      .where(eq(aiAssessment.id, aiAssessmentId));
+    // Together or not at all: assigned afterwards, a failure part-way left
+    // the assessment open with half the class on no set.
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(aiAssessment)
+        .set({
+          status: 'scheduled',
+          startDatetime,
+          endDatetime: endDatetime ?? null,
+          updatedAt: now,
+        } as any)
+        .where(eq(aiAssessment.id, aiAssessmentId));
 
-    await this.assignQuestionSetsToStudents(
-      aiAssessmentId,
-      assessment.bootcampId,
-    );
+      await this.assignQuestionSetsToStudents(
+        aiAssessmentId,
+        assessment.bootcampId,
+        tx,
+      );
+    });
 
     return {
       aiAssessmentId,
@@ -659,8 +532,12 @@ export class AiAssessmentCrudService {
     };
   }
 
-  async publishAssessment(aiAssessmentId: number, endDatetime?: string) {
-    const assessment = await this.loadAssessmentOrFail(aiAssessmentId);
+  async publishAssessment(
+    aiAssessmentId: number,
+    orgId: number | null,
+    endDatetime?: string,
+  ) {
+    const assessment = await this.loadAssessmentOrFail(aiAssessmentId, orgId);
     const sets = await this.requireQuestionSets(aiAssessmentId);
     const now = new Date().toISOString();
 
@@ -680,12 +557,13 @@ export class AiAssessmentCrudService {
         .update(aiAssessmentQuestionSets)
         .set({ status: 'approved', updatedAt: now } as any)
         .where(eq(aiAssessmentQuestionSets.aiAssessmentId, aiAssessmentId));
-    });
 
-    await this.assignQuestionSetsToStudents(
-      aiAssessmentId,
-      assessment.bootcampId,
-    );
+      await this.assignQuestionSetsToStudents(
+        aiAssessmentId,
+        assessment.bootcampId,
+        tx,
+      );
+    });
 
     return {
       aiAssessmentId,

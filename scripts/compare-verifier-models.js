@@ -27,7 +27,7 @@ const { buildPrompt, extractVerdict } = require('./measure-answer-disagreement')
  * Options:
  *   --from PATH       previous output file (required)
  *   --models A,B      comma-separated model ids
- *                     (default gpt-4.1,gemini-2.5-flash)
+ *                     (default gpt-4.1,gemini-3.5-flash-lite)
  *   --set NAME        which array to read: disagreements (default), noneCorrect, both
  *   --limit N         only the first N questions (handy for a cheap trial run)
  *   --highlight IDS   comma-separated question ids to print in full
@@ -39,7 +39,7 @@ const { buildPrompt, extractVerdict } = require('./measure-answer-disagreement')
  * current id with --models.
  */
 
-const DEFAULT_MODELS = ['gpt-4.1', 'gemini-2.5-flash'];
+const DEFAULT_MODELS = ['gpt-4.1', 'gemini-3.5-flash-lite'];
 const DEFAULT_CONCURRENCY = 4;
 
 function parseArgs(argv) {
@@ -145,8 +145,8 @@ async function preflight(models, row) {
         `preflight failed for "${model}": ${message}
 ` +
           'Nothing further was called. If this is a model-not-found or auth error, ' +
-          'pass a reachable id with --models. Ids confirmed available on this key: ' +
-          'gemini-2.5-flash, gemini-2.5-pro, gemini-pro-latest, gemini-2.5-flash-lite',
+          'pass a reachable id with --models. Google retired gemini-2.5-flash for new ' +
+          'users in December 2026 and named gemini-3.5-flash-lite as its replacement.',
       );
     }
   }

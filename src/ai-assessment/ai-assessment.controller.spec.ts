@@ -9,7 +9,11 @@ describe('AiAssessmentController', () => {
     const module: TestingModule = await Test.createTestingModule({
       controllers: [AiAssessmentController],
       providers: [AiAssessmentService],
-    }).compile();
+    })
+      // Whatever it depends on is replaced by an empty stand-in. This checks
+      // that Nest can put it together, and nothing about what it does.
+      .useMocker(() => ({}))
+      .compile();
 
     controller = module.get<AiAssessmentController>(AiAssessmentController);
   });

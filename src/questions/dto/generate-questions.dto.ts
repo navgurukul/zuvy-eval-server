@@ -116,6 +116,21 @@ export class GenerateQuestionsDto {
   @IsString()
   @IsIn(['A+', 'A', 'B', 'C', 'D', 'E'])
   levelId?: 'A+' | 'A' | 'B' | 'C' | 'D' | 'E' | null;
+
+  /** Course content the questions should draw on. Passed to the prompt. */
+  @IsOptional()
+  @IsString()
+  context?: string;
+
+  /** The assessment whose shortage this request fills. */
+  @IsOptional()
+  @IsInt()
+  sourceAssessmentId?: number;
+
+  /** The earlier request this one retries or completes. */
+  @IsOptional()
+  @IsInt()
+  retryOfRequestId?: number;
 }
 
 export interface GenerateTopicBatchJobPayload {
@@ -133,6 +148,14 @@ export interface GenerateTopicBatchJobPayload {
   focusAreas?: string;
   bloomsLevel?: string;
   questionStyle?: string;
+  /** Course content the questions should draw on. */
+  context?: string;
+  /**
+   * The request this job is part of. Every question the job stores carries
+   * it, and the request is told when the job ends. Optional, so a job
+   * enqueued before requests were tracked still runs.
+   */
+  generationRequestId?: number;
   difficultyDistribution?: {
     easy?: number;
     medium?: number;

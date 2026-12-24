@@ -4,9 +4,7 @@ import {
   Get,
   Post,
   Body,
-  Patch,
   Param,
-  Delete,
   Req,
   UseGuards,
   Query,
@@ -18,13 +16,10 @@ import { Request } from 'express';
 import { AiAssessmentService } from './ai-assessment.service';
 import {
   CreateAiAssessmentDto,
-  GenerateAssessmentDto,
   ScheduleAssessmentDto,
   PublishAssessmentDto,
-  SubmitAssessmentDto,
   ScoreSubmitDto,
 } from './dto/create-ai-assessment.dto';
-import { UpdateAiAssessmentDto } from './dto/update-ai-assessment.dto';
 import {
   ApiBearerAuth,
   ApiTags,
@@ -35,11 +30,11 @@ import {
   ApiQuery,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from 'src/auth/guards/jwt-auth.guard';
-import { resolveOrgId } from 'src/auth/resolve-org-id';
+import { resolveOrgId, staffOrgOf } from 'src/auth/resolve-org-id';
+import { StaffGuard } from 'src/auth/staff.guard';
 import {
   createAiAssessmentBootcamp,
   mapQuestionsExample,
-  submitAssessmentExample,
   scoreSubmitExample,
   scheduleAssessmentExample,
   scheduleAssessmentNoEndExample,
@@ -90,6 +85,7 @@ export class AiAssessmentController {
     private readonly questionExplanationService: QuestionExplanationService,
   ) {}
 
+  @UseGuards(StaffGuard)
   @Post()
   @ApiOperation({ summary: 'Create a new AI assessment' })
   @ApiBody({
@@ -108,56 +104,11 @@ export class AiAssessmentController {
   @ApiResponse({ status: 400, description: 'Invalid input data.' })
   create(@Body() createAiAssessmentDto: CreateAiAssessmentDto, @Req() req) {
     const userId = req.user?.sub;
-    return this.aiAssessmentCrudService.create(userId, createAiAssessmentDto);
-  }
-
-  // @Post('/generate/all')
-  // @ApiOperation({ summary: 'Generate mcqs' })
-  // @ApiBody({
-  //   type: Object,
-  //   examples: {
-  //     basicExample: {
-  //       summary: 'Generate Mcqs.',
-  //       value: { aiAssessmentId: 800 },
-  //     },
-  //   },
-  // })
-  // @ApiResponse({
-  //   status: 200,
-  //   description: 'Assessment successfully submitted and evaluated.',
-  // })
-  // @ApiResponse({ status: 400, description: 'Invalid assessment data.' })
-  // generate(@Body() generateAssessmentDto: GenerateAssessmentDto, @Req() req) {
-  //   const userId = req.user?.sub;
-  //   return this.aiAssessmentCrudService.generate(userId, generateAssessmentDto);
-  // }
-
-  @Post('/submit')
-  @ApiOperation({ summary: 'Submit an AI assessment for evaluation' })
-  @ApiBody({
-    type: SubmitAssessmentDto,
-    examples: {
-      basicExample: {
-        summary: 'Example submission with basic coding questions',
-        value: submitAssessmentExample,
-      },
-    },
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Assessment successfully submitted and evaluated.',
-  })
-  @ApiResponse({ status: 400, description: 'Invalid assessment data.' })
-  takeAssessment(@Body() submitAssessmentDto: SubmitAssessmentDto, @Req() req) {
-    try {
-      const userId = req.user?.sub;
-      return this.aiAssessmentService.submitLlmAssessment(
-        userId,
-        submitAssessmentDto,
-      );
-    } catch (error) {
-      console.error('error in evaluation controller', error);
-    }
+    return this.aiAssessmentCrudService.create(
+      userId,
+      createAiAssessmentDto,
+      staffOrgOf(req),
+    );
   }
 
   @Post('/submit-score')
@@ -201,6 +152,7 @@ export class AiAssessmentController {
     enum: ['draft', 'scheduled', 'published'],
   })
   @ApiResponse({ status: 200, description: 'List of AI assessments.' })
+  @UseGuards(StaffGuard)
   findAll(
     @Req() req,
     @Query('bootcampId') bootcampId?: number,
@@ -211,6 +163,7 @@ export class AiAssessmentController {
     const userId = req.user?.sub;
     return this.aiAssessmentCrudService.findAll(
       userId,
+      staffOrgOf(req),
       bootcampId,
       chapterId,
       moduleId,
@@ -337,56 +290,7 @@ export class AiAssessmentController {
     return this.aiAssessmentService.getStudentQuestions(userId, +id);
   }
 
-  @Post('audio')
-  @ApiOperation({
-    summary: 'Generate audio summary using TTS and upload to S3',
-  })
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: {
-        text: { type: 'string', example: 'This is the assessment summary...' },
-        language: {
-          type: 'string',
-          example: 'hi for hindi, kn for kannada and mr for marathi',
-        },
-        studentId: { type: 'string', example: 'S12345' },
-        assessmentId: { type: 'string', example: 'A98765' },
-      },
-      required: ['text', 'studentId', 'assessmentId'],
-    },
-  })
-  async generateAudio(
-    @Body('text') text: string,
-    @Body('language') language: string,
-    @Body('studentId') studentId: string,
-    @Body('assessmentId') assessmentId: string,
-  ) {
-    if (!text?.trim()) {
-      throw new HttpException('Text is required', HttpStatus.BAD_REQUEST);
-    }
-    if (!studentId || !assessmentId) {
-      throw new HttpException(
-        'studentId and assessmentId are required',
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    try {
-      return await this.aiAssessmentService.generateAudioSummary(
-        text,
-        language,
-        studentId,
-        assessmentId,
-      );
-    } catch (error) {
-      throw new HttpException(
-        error.message || 'Failed to generate audio',
-        error.status || HttpStatus.INTERNAL_SERVER_ERROR,
-      );
-    }
-  }
-
+  @UseGuards(StaffGuard)
   @Get(':id/question-sets')
   @ApiOperation({
     summary:
@@ -444,6 +348,7 @@ export class AiAssessmentController {
     @Query('topicName') topicName?: string,
     @Query('difficulty') difficulty?: string,
     @Query('questionId') questionId?: string,
+    @Req() req?: Request & { user?: { orgId?: number | string } },
   ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
@@ -451,6 +356,7 @@ export class AiAssessmentController {
     }
     return this.aiAssessmentMappingService.getInstructorQuestionSetsPreview(
       aiAssessmentId,
+      staffOrgOf(req!),
       {
         setId: setId ? Number(setId) : undefined,
         setIndex: setIndex ? Number(setIndex) : undefined,
@@ -462,6 +368,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/draft')
   @ApiOperation({
     summary:
@@ -470,14 +377,21 @@ export class AiAssessmentController {
   @ApiParam({ name: 'id', type: Number })
   @ApiResponse({ status: 200, description: 'Assessment reverted to draft.' })
   @ApiResponse({ status: 404, description: 'Assessment not found.' })
-  async draftAssessment(@Param('id') id: string) {
+  async draftAssessment(
+    @Param('id') id: string,
+    @Req() req: Request & { user?: { orgId?: number | string } },
+  ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
       throw new HttpException('Invalid assessment id', HttpStatus.BAD_REQUEST);
     }
-    return this.aiAssessmentCrudService.draftAssessment(aiAssessmentId);
+    return this.aiAssessmentCrudService.draftAssessment(
+      aiAssessmentId,
+      staffOrgOf(req),
+    );
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/schedule')
   @ApiOperation({
     summary:
@@ -507,18 +421,36 @@ export class AiAssessmentController {
   async scheduleAssessment(
     @Param('id') id: string,
     @Body() dto: ScheduleAssessmentDto,
+    @Req() req: Request & { user?: { orgId?: number | string } },
   ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
       throw new HttpException('Invalid assessment id', HttpStatus.BAD_REQUEST);
     }
+    // No pipe checks this body. Without a start the assessment was marked
+    // scheduled with none, which shows it to no student, ever.
+    const start = new Date(dto?.startDatetime).getTime();
+    if (!dto?.startDatetime || Number.isNaN(start)) {
+      throw new HttpException(
+        'startDatetime is required',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
+    if (dto.endDatetime && !(new Date(dto.endDatetime).getTime() > start)) {
+      throw new HttpException(
+        'endDatetime must be after startDatetime',
+        HttpStatus.BAD_REQUEST,
+      );
+    }
     return this.aiAssessmentCrudService.scheduleAssessment(
       aiAssessmentId,
+      staffOrgOf(req),
       dto.startDatetime,
       dto.endDatetime,
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/publish')
   @ApiOperation({
     summary:
@@ -546,6 +478,7 @@ export class AiAssessmentController {
   async publishAssessment(
     @Param('id') id: string,
     @Body() dto: PublishAssessmentDto,
+    @Req() req: Request & { user?: { orgId?: number | string } },
   ) {
     const aiAssessmentId = Number(id);
     if (Number.isNaN(aiAssessmentId)) {
@@ -553,10 +486,12 @@ export class AiAssessmentController {
     }
     return this.aiAssessmentCrudService.publishAssessment(
       aiAssessmentId,
+      staffOrgOf(req),
       dto?.endDatetime,
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post('map-questions')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -609,6 +544,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post(':id/map-questions')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({
@@ -644,6 +580,7 @@ export class AiAssessmentController {
     );
   }
 
+  @UseGuards(StaffGuard)
   @Post('admin/create-qdrant-indexes')
   @ApiOperation({
     summary:

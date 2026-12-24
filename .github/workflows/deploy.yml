@@ -6,7 +6,23 @@ on:
   workflow_dispatch:
 
 jobs:
+  # A failing test stops the deploy here, with the server still running
+  # what it ran before.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      # The same flows against a real Postgres, in the test process itself.
+      - run: npm run test:engine
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - name: "[DEV] SSH Deploy"
@@ -29,8 +45,9 @@ jobs:
             git checkout -B "$BRANCH" "origin/$BRANCH"
             git reset --hard "origin/$BRANCH"
             git log -1 --oneline
-            docker stop zuvy-eval-server || true
-            docker rm zuvy-eval-server || true
+            # The running container is left alone until the new image is
+            # built: compose builds first and swaps after. Stopped first, a
+            # build that failed left dev with no server at all.
             SKIP_EVAL_MIGRATIONS=
             [ "$BRANCH" = "dev" ] || SKIP_EVAL_MIGRATIONS=1
             export SKIP_EVAL_MIGRATIONS

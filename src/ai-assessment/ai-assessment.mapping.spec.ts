@@ -154,6 +154,14 @@ describe('AiAssessmentMappingService.mapQuestionsForAssessment', () => {
       searchTopicScoped: jest.fn(() => Promise.resolve([11, 12])),
       createBaselineSet: jest.fn(() => Promise.resolve({ setsCreated: 1 })),
       createLeveledSets: jest.fn(),
+      summarizeQuestionReuse: jest.fn(() =>
+        Promise.resolve({
+          distinctQuestions: 2,
+          alreadyInThisBootcamp: 0,
+          alreadyInOtherBootcamps: 0,
+        }),
+      ),
+      lockBootcampForMapping: jest.fn(() => Promise.resolve()),
       ...overrides,
     };
 
@@ -301,7 +309,15 @@ describe('AiAssessmentMappingService.mapQuestionsForAssessment', () => {
 
     await expect(
       service.mapQuestionsForAssessment(7, { orgId: 1 }),
-    ).resolves.toEqual({ setsCreated: 1 });
+    ).resolves.toEqual({
+      setsCreated: 1,
+      questionReuse: {
+        distinctQuestions: 2,
+        alreadyInThisBootcamp: 0,
+        alreadyInOtherBootcamps: 0,
+        sharedBetweenLevels: 0,
+      },
+    });
     expect(helpers.createBaselineSet).toHaveBeenCalled();
   });
 });

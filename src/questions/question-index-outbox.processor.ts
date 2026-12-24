@@ -6,12 +6,21 @@ import { Queue } from 'bullmq';
 import { DRIZZLE_DB } from 'src/db/constant';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import { questionIndexOutbox } from './schema/zuvy-questions.schema';
-import { and, eq, inArray, lt } from 'drizzle-orm';
+import { and, eq, inArray, lt, or } from 'drizzle-orm';
 
 const OUTBOX_QUEUE = 'question-index-outbox';
 const INDEX_QUEUE = 'question-index';
 const POLL_JOB_NAME = 'poll-outbox';
 const MAX_ATTEMPTS = 5;
+/**
+ * How long an event that was tried is left before it is tried again.
+ *
+ * The poll runs every five seconds and used to pick up every event still
+ * being indexed, counting each pick as an attempt. All five were gone in
+ * twenty-five seconds, so an outage of a minute left every waiting question
+ * out of the index for good.
+ */
+const RETRY_AFTER_MS = 5 * 60 * 1000;
 const BATCH_SIZE = 50;
 
 @Processor(OUTBOX_QUEUE)
@@ -35,7 +44,7 @@ export class QuestionIndexOutboxProcessor extends WorkerHost {
   }
 
   private async pollAndEnqueue(): Promise<void> {
-    // 1) Find a batch of pending/failed events below max attempts.
+    // 1) Find a batch of new events, and of tried ones whose turn has come.
     const pending = await this.db
       .select({
         id: questionIndexOutbox.id,
@@ -46,13 +55,18 @@ export class QuestionIndexOutboxProcessor extends WorkerHost {
       .from(questionIndexOutbox)
       .where(
         and(
-          // Also pick up stuck "processing" events so we can re-drive them
-          // after a crash or unexpected termination.
-          inArray(questionIndexOutbox.status, [
-            'pending',
-            'failed',
-            'processing',
-          ]),
+          or(
+            eq(questionIndexOutbox.status, 'pending'),
+            // One that failed, or was left "processing" by a crash, is
+            // driven again - once it has been left alone for a while.
+            and(
+              inArray(questionIndexOutbox.status, ['failed', 'processing']),
+              lt(
+                questionIndexOutbox.updatedAt,
+                new Date(Date.now() - RETRY_AFTER_MS).toISOString(),
+              ),
+            ),
+          ),
           lt(questionIndexOutbox.attempts, MAX_ATTEMPTS),
         ),
       )

@@ -34,7 +34,9 @@ export const studentLevelRelation = main.table("student_level_relation", {
   id: serial("id").primaryKey().notNull(),
   studentId: integer("student_id").notNull().references(() => users.id),
   levelId: integer("level_id").notNull().references(() => levels.id),
-  aiAssessmentId: integer('ai_assessment_id').references(() => aiAssessment.id),
+  aiAssessmentId: integer('ai_assessment_id')
+    .notNull()
+    .references(() => aiAssessment.id),
   bootcampId: integer("bootcamp_id")
       .references(() => zuvyBootcamps.id),
   assignedAt: timestamp("assigned_at", { withTimezone: true, mode: "string" }).defaultNow(),

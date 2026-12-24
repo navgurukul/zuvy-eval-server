@@ -37,6 +37,22 @@ export const studentAssessment = main.table('student_assessment', {
   questionSetId: integer('question_set_id')
     .references(() => aiAssessmentQuestionSets.id, { onDelete: "set null" }),
   status: integer('status').notNull().default(0),
+
+  // ── One attempt (migration 003). "In progress" is startedAt set, status 0.
+  startedAt: timestamp('started_at', { withTimezone: true, mode: 'string' }),
+  /** startedAt + the time limit, or the assessment's end if that is sooner. */
+  deadlineAt: timestamp('deadline_at', { withTimezone: true, mode: 'string' }),
+  submittedAt: timestamp('submitted_at', { withTimezone: true, mode: 'string' }),
+  /** manual | timer | violations */
+  submissionType: varchar('submission_type', { length: 16 }),
+  score: integer('score'),
+  totalQuestions: integer('total_questions'),
+  percentage: numeric('percentage', { precision: 5, scale: 2 }),
+  passed: boolean('passed'),
+  violationCount: integer('violation_count').notNull().default(0),
+  /** The level signal that chose the set, kept for the record. */
+  levelSignalScore: numeric('level_signal_score', { precision: 5, scale: 2 }),
+
   createdAt: timestamp('created_at', { withTimezone: true, mode: 'string' }).defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'string' }).defaultNow(),
 }, (table) => ({

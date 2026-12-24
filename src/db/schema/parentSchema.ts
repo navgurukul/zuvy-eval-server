@@ -55,6 +55,7 @@ export const zuvyBatchEnrollments = main.table('zuvy_batch_enrollments', {
 
   export const blacklistedTokens = main.table('blacklisted_tokens', {
     id: bigserial('id', { mode: 'bigint' }).primaryKey().notNull(),
+    token: varchar('token', { length: 10000 }).notNull(),
   });
 
   export const zuvyUserRoles = main.table('zuvy_user_roles', {

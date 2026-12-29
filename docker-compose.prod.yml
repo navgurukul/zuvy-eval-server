@@ -1,0 +1,60 @@
+# Production stack, on the same EC2 as Zuvy production. It shares nothing with
+# Zuvy's containers: its own project name, port, Redis and network.
+#   docker compose -f docker-compose.prod.yml up -d --build
+# First-time set-up: production/README.md
+name: zuvy-eval-prod
+
+services:
+  api:
+    container_name: zuvy-eval-server-prod
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: production
+    image: zuvy-eval-server:prod
+    restart: unless-stopped
+    # Host network, as on dev and stage: the OpenSearch login comes from the
+    # server's IAM role, which a container on Docker's own network may not reach.
+    network_mode: "host"
+    env_file:
+      - .env.prod
+    environment:
+      NODE_ENV: production
+      PORT: "5010"
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: 6380
+      BULLMQ_PREFIX: zuvy-eval-prod
+      ENV_NOTE: ""                  # schema "main"
+      SKIP_EVAL_MIGRATIONS: "1"     # the production database is only ever changed by hand
+    depends_on:
+      redis:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  redis:
+    image: redis:7-alpine
+    container_name: zuvy-eval-redis-prod
+    restart: unless-stopped
+    # Queued jobs survive a restart, and are never dropped to make room.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6380:6379"       # this machine only
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
+volumes:
+  redis-data:

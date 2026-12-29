@@ -11,7 +11,7 @@ SELECT current_database() AS database, current_setting('server_version') AS vers
        current_setting('max_connections') AS max_connections,
        (SELECT count(*) FROM pg_stat_activity) AS connections_now;
 
-\echo '=== 2. Names the eval server needs that are already taken (best answer: 0 rows)'
+\echo '=== 2. Names the eval server needs that are already taken (production/README.md says which to expect)'
 SELECT n.nspname AS schema, c.relname AS name, c.relkind AS kind,
        pg_get_userbyid(c.relowner) AS owner,
        (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped) AS columns

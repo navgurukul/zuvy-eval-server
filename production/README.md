@@ -40,16 +40,19 @@ bash production/prod.sh sql production/preflight.sql
 ```
 
 - Part 1 says database `main` and `may_create` is `t`.
-- Part 2 has 0 rows. **If it lists anything, stop.** Those tables belong to someone else.
+- Part 2 lists only `zuvy_questions`, `topic`, `zuvy_question_explanations` and `question_index_outbox`, each
+  with its `_id_seq`, and part 3 says each has 0 rows. These are the eval server's own, made earlier and never
+  used. **If it lists anything else, stop.** That table belongs to someone else.
 - Part 4 has 0 rows.
 
-### 3. Create the tables
+### 3. Create the other tables
 
 ```bash
 bash production/prod.sh sql production/001_create_eval_tables.sql
 ```
 
-The last line is `COMMIT`. On any error, nothing is created. Running it twice is refused.
+It creates 17 tables and adds one column to `zuvy_questions`. The last line is `COMMIT`. On any error, nothing
+is changed. Running it twice is refused.
 
 ### 4. Let the server use the question search
 

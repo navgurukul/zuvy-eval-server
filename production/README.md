@@ -16,7 +16,8 @@ of Zuvy's, and never alters them. The container does not touch the database stru
 **Never run `npm run migration:push` from the Zuvy project on production.** It makes the database match
 Zuvy's own list of tables, and most of the eval tables are not on that list, so it can offer to delete them.
 
-Production runs the `main` branch. A release goes `dev` → `stage` → `main`, one pull request each.
+Production runs the `production` branch. A release goes `dev` → `stage` → `production`, one pull request each.
+Nothing deploys by itself when `production` changes.
 
 ## First-time set-up
 
@@ -25,13 +26,19 @@ Run these on the production server. Stop at any step whose result is not the one
 ### 1. Get the code and make the settings file
 
 ```bash
-cd ~ && git clone -b main https://github.com/navgurukul/zuvy-eval-server.git && cd zuvy-eval-server
+cd ~ && git clone -b production https://github.com/navgurukul/zuvy-eval-server.git && cd zuvy-eval-server
 bash production/prod.sh env
 nano .env.prod
 ```
 
 The second line copies the database login and the JWT secret from Zuvy's file without showing them.
-In `nano`, fill in `OPENAI_KEY`, `GOOGLE_GENAI_API_KEY` and `OPENSEARCH_HOST`.
+In `nano`, fill in `OPENAI_KEY`, `GOOGLE_GENAI_API_KEY` and `OPENSEARCH_HOST` (the same one stage uses). Then:
+
+```bash
+bash production/prod.sh check
+```
+
+It says whether anything is empty, whether the JWT secret matches Zuvy's, and whether both AI keys work.
 
 ### 2. Look at the database (reads only)
 
@@ -92,8 +99,10 @@ In the AWS console:
 Then make production's empty index, once, from the **dev/stage** server, whose role may already create one:
 
 ```bash
-docker cp scripts/create-opensearch-index.js zuvy-eval-server-stage:/app/scripts/
-docker cp scripts/reindex-questions-to-opensearch.js zuvy-eval-server-stage:/app/scripts/
+cd ~/zuvy-eval-server && git fetch origin
+for f in create-opensearch-index reindex-questions-to-opensearch; do
+  git show origin/production:scripts/$f.js > /tmp/$f.js && docker cp /tmp/$f.js zuvy-eval-server-stage:/app/scripts/
+done
 docker exec -e OPENSEARCH_INDEX_PREFIX=prod_ zuvy-eval-server-stage node scripts/create-opensearch-index.js
 docker exec -e OPENSEARCH_INDEX_PREFIX=prod_ zuvy-eval-server-stage node scripts/create-opensearch-index.js --confirm
 ```
@@ -108,22 +117,37 @@ A full disk would stop Zuvy too, so check for at least 8 GB free, and that both 
 df -h /
 sudo ss -ltnp | grep -E ':(5010|6380) ' || echo "ports free"
 docker compose -f docker-compose.prod.yml up -d --build
-docker logs --tail 50 zuvy-eval-server-prod
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5010/api
+curl -s --retry 20 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5010/api
+docker logs zuvy-eval-server-prod 2>&1 | grep -E 'Database connected|Server running'
 ```
 
-The log says `Database connected` and `Server running`, and the last line prints `200`.
+`curl` waits for the app to start and prints `200`; the log shows both lines.
+
+Then check the question search. This changes nothing:
+
+```bash
+docker cp scripts/reindex-questions-to-opensearch.js zuvy-eval-server-prod:/app/scripts/
+docker exec zuvy-eval-server-prod node scripts/reindex-questions-to-opensearch.js
+```
+
+It says the AWS credentials are ok, `prod_questions` exists, and the mapping is ok.
 
 ### 6. Open it to the internet
 
 ```bash
+sudo cp -r /etc/nginx ~/nginx-backup-$(date +%F)
 sudo cp production/nginx/evaluation-prod.zuvy.org.conf /etc/nginx/sites-available/evaluation-prod.zuvy.org
 sudo ln -s /etc/nginx/sites-available/evaluation-prod.zuvy.org /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
-sudo certbot --nginx -d evaluation-prod.zuvy.org
+sudo certbot --nginx --redirect -d evaluation-prod.zuvy.org
 ```
 
 If `nginx -t` reports an error, nothing is reloaded and Zuvy keeps running: remove the link you just made.
+
+## Changing a setting
+
+Edit `.env.prod`, then run `docker compose -f docker-compose.prod.yml up -d`. A plain `restart` keeps the old
+settings.
 
 ## Later releases
 

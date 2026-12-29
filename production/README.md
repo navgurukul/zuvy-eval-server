@@ -117,11 +117,20 @@ A full disk would stop Zuvy too, so check for at least 8 GB free, and that both 
 df -h /
 sudo ss -ltnp | grep -E ':(5010|6380) ' || echo "ports free"
 docker compose -f docker-compose.prod.yml up -d --build
-docker logs --tail 50 zuvy-eval-server-prod
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5010/api
+curl -s --retry 20 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}\n' http://127.0.0.1:5010/api
+docker logs zuvy-eval-server-prod 2>&1 | grep -E 'Database connected|Server running'
 ```
 
-The log says `Database connected` and `Server running`, and the last line prints `200`.
+`curl` waits for the app to start and prints `200`; the log shows both lines.
+
+Then check the question search. This changes nothing:
+
+```bash
+docker cp scripts/reindex-questions-to-opensearch.js zuvy-eval-server-prod:/app/scripts/
+docker exec zuvy-eval-server-prod node scripts/reindex-questions-to-opensearch.js
+```
+
+It says the AWS credentials are ok, `prod_questions` exists, and the mapping is ok.
 
 ### 6. Open it to the internet
 
@@ -134,6 +143,11 @@ sudo certbot --nginx --redirect -d evaluation-prod.zuvy.org
 ```
 
 If `nginx -t` reports an error, nothing is reloaded and Zuvy keeps running: remove the link you just made.
+
+## Changing a setting
+
+Edit `.env.prod`, then run `docker compose -f docker-compose.prod.yml up -d`. A plain `restart` keeps the old
+settings.
 
 ## Later releases
 

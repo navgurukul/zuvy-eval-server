@@ -1,18 +1,23 @@
 -- =============================================================================
--- Production: creates the eval server's own tables, empty, in schema "main"
+-- Production: the eval server's own tables, empty, in schema "main"
 -- =============================================================================
--- Run once, by hand:   bash production/db.sh production/001_create_eval_tables.sql
+-- Run once, by hand:   bash production/prod.sh sql production/001_create_eval_tables.sql
 --
--- It is migrations 001, 002 and 003 in one file, with three differences:
---   1. No link to any Zuvy table. The migrations tie six of these tables to
---      users and zuvy_bootcamps by foreign key. A key adds triggers to the
---      table it points at and can stop Zuvy deleting a row. Zuvy's tables are
---      not to be touched here, so there are none; ids are stored as plain numbers.
---   2. "orgId" and org_id are integers from the start, as the code declares.
---   3. Plain CREATE TABLE, not IF NOT EXISTS. Zuvy's own schema names ten of
---      these tables. If one is already there, this stops; it is never reused.
+-- Production already had four of the eval server's tables on 2026-12-29, made
+-- from this project's code before the redesign and never used:
+--   zuvy_questions, topic, zuvy_question_explanations, question_index_outbox
+-- They are kept. zuvy_questions gets the one column it lacks. The other tables
+-- are created here.
 --
--- Everything is one transaction. On any error nothing at all is created.
+-- The result is migrations 001, 002 and 003, with these differences:
+--   1. No new link to a Zuvy table. The migrations tie six tables to users and
+--      zuvy_bootcamps by foreign key. A key adds triggers to the table it points
+--      at and can stop Zuvy deleting a row, and Zuvy's tables are not to be
+--      touched here. Ids are stored as plain numbers.
+--   2. Plain CREATE TABLE, not IF NOT EXISTS. Zuvy's own schema names ten of
+--      these tables. If one is there, this stops; it is never reused.
+--
+-- Everything is one transaction. On any error nothing at all is changed.
 -- =============================================================================
 
 BEGIN;
@@ -31,9 +36,8 @@ BEGIN
   SELECT string_agg(c.relname, ', ' ORDER BY c.relname) INTO taken
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = 'main' AND c.relname IN (
-    'levels', 'questions_by_llm', 'zuvy_questions', 'topic',
-    'ai_assessment', 'mcq_question_options', 'correct_answers', 'question_level_relation',
-    'zuvy_question_explanations', 'question_index_outbox', 'ai_assessment_question_sets', 'ai_assessment_questions',
+    'levels', 'questions_by_llm', 'ai_assessment', 'mcq_question_options',
+    'correct_answers', 'question_level_relation', 'ai_assessment_question_sets', 'ai_assessment_questions',
     'student_assessment', 'student_answers', 'student_level_relation', 'question_evaluation',
     'question_student_answer_relation', 'llm_usage', 'question_generation_requests', 'ai_assessment_violations',
     'eval_schema_migrations'
@@ -41,7 +45,18 @@ BEGIN
   IF taken IS NOT NULL THEN
     RAISE EXCEPTION 'Already in schema main: %. Nothing was changed.', taken;
   END IF;
+
+  -- Also an error, and so a stop, if one of the four is not there.
+  IF EXISTS (SELECT 1 FROM main.zuvy_questions)
+     OR EXISTS (SELECT 1 FROM main.topic)
+     OR EXISTS (SELECT 1 FROM main.zuvy_question_explanations)
+     OR EXISTS (SELECT 1 FROM main.question_index_outbox) THEN
+    RAISE EXCEPTION 'One of the four existing tables is no longer empty. Nothing was changed.';
+  END IF;
 END $$;
+
+-- Which "Generate with AI" request produced a question.
+ALTER TABLE main.zuvy_questions ADD COLUMN "generation_request_id" integer;
 
 CREATE TABLE main."levels" (
   "id" serial NOT NULL,
@@ -68,43 +83,6 @@ CREATE TABLE main."questions_by_llm" (
   "created_at" timestamp with time zone DEFAULT now(),
   "updated_at" timestamp with time zone DEFAULT now(),
   CONSTRAINT "questions_by_llm_pkey" PRIMARY KEY (id)
-);
-
-CREATE TABLE main."zuvy_questions" (
-  "id" serial NOT NULL,
-  "domain_name" character varying(255),
-  "topic_name" character varying(255) NOT NULL,
-  "topic_description" text NOT NULL,
-  "learning_objectives" text,
-  "target_audience" character varying(255),
-  "focus_areas" text,
-  "blooms_level" character varying(50),
-  "question_style" character varying(50),
-  "question" text NOT NULL,
-  "difficulty" character varying(50),
-  "language" character varying(255),
-  "options" jsonb NOT NULL,
-  "correct_option" integer NOT NULL,
-  "difficulty_distribution" jsonb,
-  "question_counts" jsonb,
-  "level_id" character varying(255),
-  "created_at" timestamp with time zone DEFAULT now(),
-  "updated_at" timestamp with time zone DEFAULT now(),
-  "orgId" integer,
-  "subtopics" jsonb,
-  "generation_request_id" integer,
-  CONSTRAINT "zuvy_questions_pkey" PRIMARY KEY (id)
-);
-
-CREATE TABLE main."topic" (
-  "id" serial NOT NULL,
-  "name" character varying(255) NOT NULL,
-  "description" text,
-  "created_at" timestamp with time zone DEFAULT now(),
-  "updated_at" timestamp with time zone DEFAULT now(),
-  "subtopic" jsonb,
-  "org_id" integer,
-  CONSTRAINT "topic_pkey" PRIMARY KEY (id)
 );
 
 CREATE TABLE main."ai_assessment" (
@@ -174,29 +152,6 @@ CREATE TABLE main."question_level_relation" (
   CONSTRAINT "uniq_student_question" UNIQUE (level_id, question_id),
   CONSTRAINT "question_level_relation_level_id_fkey" FOREIGN KEY (level_id) REFERENCES main.levels (id),
   CONSTRAINT "question_level_relation_question_id_fkey" FOREIGN KEY (question_id) REFERENCES main.questions_by_llm (id)
-);
-
-CREATE TABLE main."zuvy_question_explanations" (
-  "id" serial NOT NULL,
-  "question_id" integer NOT NULL,
-  "explanation" text NOT NULL,
-  "created_at" timestamp with time zone DEFAULT now(),
-  "updated_at" timestamp with time zone DEFAULT now(),
-  CONSTRAINT "zuvy_question_explanations_pkey" PRIMARY KEY (id),
-  CONSTRAINT "zuvy_question_explanations_question_id_key" UNIQUE (question_id),
-  CONSTRAINT "fk_question_explanation" FOREIGN KEY (question_id) REFERENCES main.zuvy_questions (id) ON DELETE CASCADE
-);
-
-CREATE TABLE main."question_index_outbox" (
-  "id" serial NOT NULL,
-  "question_id" integer NOT NULL,
-  "status" character varying(20) DEFAULT 'pending'::character varying NOT NULL,
-  "attempts" integer DEFAULT 0 NOT NULL,
-  "last_error" text,
-  "created_at" timestamp with time zone DEFAULT now(),
-  "updated_at" timestamp with time zone DEFAULT now(),
-  "requested_by_user_id" character varying(255),
-  CONSTRAINT "question_index_outbox_pkey" PRIMARY KEY (id)
 );
 
 CREATE TABLE main."ai_assessment_question_sets" (
@@ -389,19 +344,18 @@ BEGIN
   JOIN pg_namespace n ON n.oid = own.relnamespace AND n.nspname = 'main'
   JOIN pg_class ref ON ref.oid = k.confrelid
   WHERE k.contype = 'f' AND own.relname IN (
-    'levels', 'questions_by_llm', 'zuvy_questions', 'topic',
-    'ai_assessment', 'mcq_question_options', 'correct_answers', 'question_level_relation',
-    'zuvy_question_explanations', 'question_index_outbox', 'ai_assessment_question_sets', 'ai_assessment_questions',
+    'levels', 'questions_by_llm', 'ai_assessment', 'mcq_question_options',
+    'correct_answers', 'question_level_relation', 'ai_assessment_question_sets', 'ai_assessment_questions',
     'student_assessment', 'student_answers', 'student_level_relation', 'question_evaluation',
     'question_student_answer_relation', 'llm_usage', 'question_generation_requests', 'ai_assessment_violations',
     'eval_schema_migrations'
   ) AND ref.relname NOT IN (
-    'levels', 'questions_by_llm', 'zuvy_questions', 'topic',
-    'ai_assessment', 'mcq_question_options', 'correct_answers', 'question_level_relation',
-    'zuvy_question_explanations', 'question_index_outbox', 'ai_assessment_question_sets', 'ai_assessment_questions',
+    'levels', 'questions_by_llm', 'ai_assessment', 'mcq_question_options',
+    'correct_answers', 'question_level_relation', 'ai_assessment_question_sets', 'ai_assessment_questions',
     'student_assessment', 'student_answers', 'student_level_relation', 'question_evaluation',
     'question_student_answer_relation', 'llm_usage', 'question_generation_requests', 'ai_assessment_violations',
-    'eval_schema_migrations'
+    'eval_schema_migrations', 'zuvy_questions', 'topic', 'zuvy_question_explanations',
+    'question_index_outbox'
   );
   IF outside IS NOT NULL THEN
     RAISE EXCEPTION 'A new table is linked to a table that is not ours: %. Nothing was changed.', outside;
